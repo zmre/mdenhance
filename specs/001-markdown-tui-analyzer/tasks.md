@@ -24,12 +24,12 @@ Based on plan.md structure:
 
 **Purpose**: Project initialization and basic structure
 
-- [ ] T001 Initialize Rust project with `cargo init` and configure Cargo.toml with all dependencies from research.md
-- [ ] T002 [P] Create directory structure per plan.md: `src/models/`, `src/services/`, `src/ui/`, `src/input/`, `tests/unit/`, `tests/integration/`
-- [ ] T003 [P] Configure rustfmt.toml and clippy.toml for formatting and linting
-- [ ] T004 [P] Create src/error.rs with AppError enum using thiserror (FileRead, FrontmatterParse, LlmInference, FileMove, Config variants)
-- [ ] T005 Create src/main.rs with clap argument parsing (Args struct with path, model, quantization, device, show_hidden, timeout, no_unicode)
-- [ ] T006 [P] Create src/config.rs for loading ~/.config/mdenhance/config.toml and merging with CLI args
+- [X] T001 Initialize Rust project with `cargo init` and configure Cargo.toml with all dependencies from research.md
+- [X] T002 [P] Create directory structure per plan.md: `src/models/`, `src/services/`, `src/ui/`, `src/input/`, `tests/unit/`, `tests/integration/`
+- [X] T003 [P] Configure rustfmt.toml and clippy.toml for formatting and linting
+- [X] T004 [P] Create src/error.rs with AppError enum using thiserror (FileRead, FrontmatterParse, LlmInference, FileMove, Config variants)
+- [X] T005 Create src/main.rs with clap argument parsing (Args struct with path, model, quantization, device, show_hidden, timeout, no_unicode)
+- [X] T006 [P] Create src/config.rs for loading ~/.config/mdenhance/config.toml and merging with CLI args
 
 ---
 
@@ -41,24 +41,24 @@ Based on plan.md structure:
 
 ### Core Models (Required by all stories)
 
-- [ ] T007 [P] Create src/models/mod.rs with module exports
-- [ ] T008 [P] Create src/models/markdown_file.rs with MarkdownFile struct (path, frontmatter, body, had_frontmatter, analysis_state, references, incoming_references) and AnalysisState enum
-- [ ] T009 [P] Create src/models/suggestion.rs with Suggestion, SuggestionId, SuggestionField enum, SuggestionValue enum, SuggestionStatus enum
-- [ ] T010 [P] Create src/models/reference.rs with FileReference, ReferenceKind enum, LinkKind enum
-- [ ] T011 [P] Create src/models/location.rs with LocationSuggestion and AffectedReference structs
-- [ ] T012 [P] Create src/models/queue.rs with AnalysisQueue, QueueResult, QueueOutcome structs
+- [X] T007 [P] Create src/models/mod.rs with module exports
+- [X] T008 [P] Create src/models/markdown_file.rs with MarkdownFile struct (path, frontmatter, body, had_frontmatter, analysis_state, references, incoming_references) and AnalysisState enum
+- [X] T009 [P] Create src/models/suggestion.rs with Suggestion, SuggestionId, SuggestionField enum, SuggestionValue enum, SuggestionStatus enum
+- [X] T010 [P] Create src/models/reference.rs with FileReference, ReferenceKind enum, LinkKind enum
+- [X] T011 [P] Create src/models/location.rs with LocationSuggestion and AffectedReference structs
+- [X] T012 [P] Create src/models/queue.rs with AnalysisQueue, QueueResult, QueueOutcome structs
 
 ### Core Services (Required by all stories)
 
-- [ ] T013 Create src/services/mod.rs with module exports
-- [ ] T014 Create src/services/frontmatter.rs with Frontmatter struct (title, description, tags, people, companies, extra HashMap) and parse/serialize functions using serde_yml
-- [ ] T015 Create src/services/markdown.rs with link extraction using pulldown-cmark (extract_links function returning Vec<FileReference>)
-- [ ] T016 [P] Create src/services/file_scanner.rs with walkdir-based async file discovery (scan_directory function with channel for progress)
+- [X] T013 Create src/services/mod.rs with module exports
+- [X] T014 Create src/services/frontmatter.rs with Frontmatter struct (title, description, tags, people, companies, extra HashMap) and parse/serialize functions using serde_yml
+- [X] T015 Create src/services/markdown.rs with link extraction using pulldown-cmark (extract_links function returning Vec<FileReference>)
+- [X] T016 [P] Create src/services/file_scanner.rs with walkdir-based async file discovery (scan_directory function with channel for progress)
 
 ### Application State
 
-- [ ] T017 Create src/app.rs with AppState struct (root_dir, file_tree, current_file, queue, asset_usage, mode, search, preview, dirty) and AppMode enum
-- [ ] T018 Implement basic event loop skeleton in src/app.rs using crossterm event-stream
+- [X] T017 Create src/app.rs with AppState struct (root_dir, file_tree, current_file, queue, asset_usage, mode, search, preview, dirty) and AppMode enum
+- [X] T018 Implement basic event loop skeleton in src/app.rs using crossterm event-stream
 
 **Checkpoint**: Foundation ready - user story implementation can now begin
 
@@ -72,21 +72,21 @@ Based on plan.md structure:
 
 ### Implementation for User Story 1
 
-- [ ] T019 [P] [US1] Create src/ui/mod.rs with module exports
-- [ ] T020 [P] [US1] Create src/input/mod.rs with module exports
-- [ ] T021 [P] [US1] Create src/input/keybindings.rs with vim-style key mapping (j/k/h/l/gg/G/Enter/Space/Esc/q/?)
-- [ ] T022 [US1] Create src/ui/file_tree.rs with FileTree struct wrapping tui-tree-widget (items, state, all_items, path_index HashMap)
-- [ ] T023 [US1] Implement TreeState navigation methods in src/ui/file_tree.rs (key_up, key_down, key_left, key_right, toggle_selected, select_first, select_last)
-- [ ] T024 [US1] Create src/ui/layout.rs with three-pane layout function (tree | preview | suggestions)
-- [ ] T025 [P] [US1] Create src/ui/status.rs with status bar rendering (current mode, file count, loading indicator)
-- [ ] T026 [US1] Create src/input/search.rs with SearchState struct (query, active, cursor) and search activation/clearing
-- [ ] T027 [US1] Implement file filtering in src/ui/file_tree.rs using fuzzy-matcher crate
-- [ ] T028 [US1] Create src/ui/preview.rs with PreviewState struct (visible, scroll_offset, content_height) and basic markdown preview using tui-markdown
-- [ ] T029 [US1] Wire up file tree navigation in src/app.rs event loop (handle j/k/h/l/Enter/gg/G keys)
-- [ ] T030 [US1] Wire up search mode in src/app.rs (handle / to activate, Esc to clear, filter tree on query change)
-- [ ] T031 [US1] Implement file selection in src/app.rs (load MarkdownFile when Enter pressed on .md file)
-- [ ] T032 [US1] Create src/ui/help.rs with help overlay showing all keybindings (triggered by ? key)
-- [ ] T033 [US1] Implement quit handling in src/app.rs (q key, Ctrl+C, unsaved changes warning)
+- [X] T019 [P] [US1] Create src/ui/mod.rs with module exports
+- [X] T020 [P] [US1] Create src/input/mod.rs with module exports
+- [X] T021 [P] [US1] Create src/input/keybindings.rs with vim-style key mapping (j/k/h/l/gg/G/Enter/Space/Esc/q/?)
+- [X] T022 [US1] Create src/ui/file_tree.rs with FileTree struct wrapping tui-tree-widget (items, state, all_items, path_index HashMap)
+- [X] T023 [US1] Implement TreeState navigation methods in src/ui/file_tree.rs (key_up, key_down, key_left, key_right, toggle_selected, select_first, select_last)
+- [X] T024 [US1] Create src/ui/layout.rs with three-pane layout function (tree | preview | suggestions)
+- [X] T025 [P] [US1] Create src/ui/status.rs with status bar rendering (current mode, file count, loading indicator)
+- [X] T026 [US1] Create src/input/search.rs with SearchState struct (query, active, cursor) and search activation/clearing
+- [X] T027 [US1] Implement file filtering in src/ui/file_tree.rs using fuzzy-matcher crate
+- [X] T028 [US1] Create src/ui/preview.rs with PreviewState struct (visible, scroll_offset, content_height) and basic markdown preview using tui-markdown
+- [X] T029 [US1] Wire up file tree navigation in src/app.rs event loop (handle j/k/h/l/Enter/gg/G keys)
+- [X] T030 [US1] Wire up search mode in src/app.rs (handle / to activate, Esc to clear, filter tree on query change)
+- [X] T031 [US1] Implement file selection in src/app.rs (load MarkdownFile when Enter pressed on .md file)
+- [X] T032 [US1] Create src/ui/help.rs with help overlay showing all keybindings (triggered by ? key)
+- [X] T033 [US1] Implement quit handling in src/app.rs (q key, Ctrl+C, unsaved changes warning)
 
 **Checkpoint**: User Story 1 complete - file navigation fully functional and independently testable
 
@@ -100,21 +100,21 @@ Based on plan.md structure:
 
 ### Implementation for User Story 2
 
-- [ ] T034 [P] [US2] Create src/services/llm.rs with LlmService struct for mistral.rs integration
-- [ ] T035 [US2] Implement model initialization in src/services/llm.rs (TextModelBuilder with ISQ quantization, paged attention)
-- [ ] T036 [US2] Implement streaming inference in src/services/llm.rs using async channel for token delivery
-- [ ] T037 [US2] Implement metadata extraction prompt in src/services/llm.rs per contracts/llm-prompts.md
-- [ ] T038 [US2] Implement JSON response parsing in src/services/llm.rs (title, description, tags, people, companies)
-- [ ] T039 [US2] Create src/ui/suggestions.rs with diff-style suggestion display (current vs proposed values)
-- [ ] T040 [US2] Implement suggestion navigation in src/ui/suggestions.rs (Tab/Shift+Tab to move between suggestions)
-- [ ] T041 [US2] Wire up suggestion accept (y key) in src/app.rs - set SuggestionStatus::Accepted
-- [ ] T042 [US2] Wire up suggestion reject (n key) in src/app.rs - set SuggestionStatus::Rejected
-- [ ] T043 [US2] Wire up accept all (Y key) in src/app.rs - accept all pending suggestions
-- [ ] T044 [US2] Implement save changes (w key) in src/app.rs - write accepted suggestions to frontmatter
-- [ ] T045 [US2] Update src/services/frontmatter.rs with apply_suggestions function to merge accepted changes
-- [ ] T046 [US2] Implement loading indicator in src/ui/status.rs during LLM analysis
-- [ ] T047 [US2] Handle LLM errors gracefully in src/app.rs (display error, allow manual editing)
-- [ ] T048 [US2] Trigger LLM analysis automatically when file is selected in src/app.rs
+- [X] T034 [P] [US2] Create src/services/llm.rs with LlmService struct for mistral.rs integration
+- [X] T035 [US2] Implement model initialization in src/services/llm.rs (TextModelBuilder with ISQ quantization, paged attention)
+- [X] T036 [US2] Implement streaming inference in src/services/llm.rs using async channel for token delivery
+- [X] T037 [US2] Implement metadata extraction prompt in src/services/llm.rs per contracts/llm-prompts.md
+- [X] T038 [US2] Implement JSON response parsing in src/services/llm.rs (title, description, tags, people, companies)
+- [X] T039 [US2] Create src/ui/suggestions.rs with diff-style suggestion display (current vs proposed values)
+- [X] T040 [US2] Implement suggestion navigation in src/ui/suggestions.rs (Tab/Shift+Tab to move between suggestions)
+- [X] T041 [US2] Wire up suggestion accept (y key) in src/app.rs - set SuggestionStatus::Accepted
+- [X] T042 [US2] Wire up suggestion reject (n key) in src/app.rs - set SuggestionStatus::Rejected
+- [X] T043 [US2] Wire up accept all (Y key) in src/app.rs - accept all pending suggestions
+- [X] T044 [US2] Implement save changes (w key) in src/app.rs - write accepted suggestions to frontmatter
+- [X] T045 [US2] Update src/services/frontmatter.rs with apply_suggestions function to merge accepted changes
+- [X] T046 [US2] Implement loading indicator in src/ui/status.rs during LLM analysis
+- [X] T047 [US2] Handle LLM errors gracefully in src/app.rs (display error, allow manual editing)
+- [X] T048 [US2] Trigger LLM analysis automatically when file is selected in src/app.rs
 
 **Checkpoint**: User Story 2 complete - AI-powered metadata suggestions working independently
 
@@ -128,12 +128,12 @@ Based on plan.md structure:
 
 ### Implementation for User Story 3
 
-- [ ] T049 [US3] Create src/ui/editor.rs with inline edit mode rendering (cursor, text input display)
-- [ ] T050 [US3] Implement edit mode activation in src/app.rs (e key on focused suggestion)
-- [ ] T051 [US3] Implement text input handling in src/ui/editor.rs (character insertion, backspace, cursor movement)
-- [ ] T052 [US3] Implement edit save in src/app.rs (Enter key - save edited value, set SuggestionStatus::Edited)
-- [ ] T053 [US3] Implement edit cancel in src/app.rs (Esc key - exit edit mode without saving)
-- [ ] T054 [US3] Update src/ui/suggestions.rs to show edited indicator for modified suggestions
+- [X] T049 [US3] Create src/ui/editor.rs with inline edit mode rendering (cursor, text input display)
+- [X] T050 [US3] Implement edit mode activation in src/app.rs (e key on focused suggestion)
+- [X] T051 [US3] Implement text input handling in src/ui/editor.rs (character insertion, backspace, cursor movement)
+- [X] T052 [US3] Implement edit save in src/app.rs (Enter key - save edited value, set SuggestionStatus::Edited)
+- [X] T053 [US3] Implement edit cancel in src/app.rs (Esc key - exit edit mode without saving)
+- [X] T054 [US3] Update src/ui/suggestions.rs to show edited indicator for modified suggestions
 
 **Checkpoint**: User Story 3 complete - edit workflow functional
 
@@ -147,19 +147,19 @@ Based on plan.md structure:
 
 ### Implementation for User Story 4
 
-- [ ] T055 [P] [US4] Create src/services/asset_tracker.rs with AssetUsageMap struct (references HashMap, is_shared method)
-- [ ] T056 [US4] Implement asset scanning on startup in src/services/file_scanner.rs - populate AssetUsageMap
-- [ ] T057 [US4] Implement location suggestion prompt in src/services/llm.rs per contracts/llm-prompts.md
-- [ ] T058 [US4] Parse location suggestion JSON response in src/services/llm.rs (should_move, suggested_path, reasoning)
-- [ ] T059 [US4] Create src/services/file_mover.rs with move_file function skeleton
-- [ ] T060 [US4] Implement reference discovery in src/services/file_mover.rs - find all files referencing the target
-- [ ] T061 [US4] Implement reference update in src/services/file_mover.rs using pathdiff crate for path recomputation
-- [ ] T062 [US4] Implement asset movement logic in src/services/file_mover.rs - move file-specific images only (use AssetUsageMap.is_shared)
-- [ ] T063 [US4] Implement confirmation dialog in src/ui/layout.rs for move operations (show affected references, assets to move)
-- [ ] T064 [US4] Wire up move command (m key) in src/app.rs - show confirmation, execute move on confirm
-- [ ] T065 [US4] Handle move conflicts in src/services/file_mover.rs - prevent overwriting existing files
-- [ ] T066 [US4] Create destination directories as needed in src/services/file_mover.rs
-- [ ] T067 [US4] Update file tree state after move in src/app.rs - refresh tree, update current file path
+- [X] T055 [P] [US4] Create src/services/asset_tracker.rs with AssetUsageMap struct (references HashMap, is_shared method)
+- [X] T056 [US4] Implement asset scanning on startup in src/services/file_scanner.rs - populate AssetUsageMap
+- [X] T057 [US4] Implement location suggestion prompt in src/services/llm.rs per contracts/llm-prompts.md
+- [X] T058 [US4] Parse location suggestion JSON response in src/services/llm.rs (should_move, suggested_path, reasoning)
+- [X] T059 [US4] Create src/services/file_mover.rs with move_file function skeleton
+- [X] T060 [US4] Implement reference discovery in src/services/file_mover.rs - find all files referencing the target
+- [X] T061 [US4] Implement reference update in src/services/file_mover.rs using pathdiff crate for path recomputation
+- [X] T062 [US4] Implement asset movement logic in src/services/file_mover.rs - move file-specific images only (use AssetUsageMap.is_shared)
+- [X] T063 [US4] Implement confirmation dialog in src/ui/layout.rs for move operations (show affected references, assets to move)
+- [X] T064 [US4] Wire up move command (m key) in src/app.rs - show confirmation, execute move on confirm
+- [X] T065 [US4] Handle move conflicts in src/services/file_mover.rs - prevent overwriting existing files
+- [X] T066 [US4] Create destination directories as needed in src/services/file_mover.rs
+- [X] T067 [US4] Update file tree state after move in src/app.rs - refresh tree, update current file path
 
 **Checkpoint**: User Story 4 complete - file organization workflow functional
 
@@ -173,14 +173,14 @@ Based on plan.md structure:
 
 ### Implementation for User Story 5
 
-- [ ] T068 [US5] Implement file marking in src/ui/file_tree.rs (Space key toggles mark, visual indicator for marked files)
-- [ ] T069 [US5] Track marked files in AppState (marked_files: HashSet<PathBuf>)
-- [ ] T070 [US5] Implement queue population in src/app.rs (Enter with marked files creates queue)
-- [ ] T071 [US5] Implement queue processing in src/app.rs (auto-load next file on save/skip)
-- [ ] T072 [US5] Create queue status display in src/ui/status.rs (X of Y files remaining)
-- [ ] T073 [US5] Implement skip command in src/app.rs (:next or skip to next file without saving)
-- [ ] T074 [US5] Implement queue cancel in src/app.rs (q during queue shows completion summary)
-- [ ] T075 [US5] Track queue results in AnalysisQueue (completed Vec with QueueResult)
+- [X] T068 [US5] Implement file marking in src/ui/file_tree.rs (Space key toggles mark, visual indicator for marked files)
+- [X] T069 [US5] Track marked files in AppState (marked_files: HashSet<PathBuf>)
+- [X] T070 [US5] Implement queue population in src/app.rs (Enter with marked files creates queue)
+- [X] T071 [US5] Implement queue processing in src/app.rs (auto-load next file on save/skip)
+- [X] T072 [US5] Create queue status display in src/ui/status.rs (X of Y files remaining)
+- [X] T073 [US5] Implement skip command in src/app.rs (:next or skip to next file without saving)
+- [X] T074 [US5] Implement queue cancel in src/app.rs (q during queue shows completion summary)
+- [X] T075 [US5] Track queue results in AnalysisQueue (completed Vec with QueueResult)
 
 **Checkpoint**: User Story 5 complete - batch processing workflow functional
 
@@ -192,30 +192,30 @@ Based on plan.md structure:
 
 ### Performance & Optimization
 
-- [ ] T076 [P] Implement lazy file tree loading in src/ui/file_tree.rs for large directories (>1000 files)
-- [ ] T077 [P] Add file content caching in src/services/markdown.rs to avoid re-reading on navigation
-- [ ] T078 Verify 60fps TUI performance during LLM analysis (async non-blocking)
-- [ ] T079 Verify <200ms file selection response time
-- [ ] T080 Verify <100MB memory baseline with 5000 file directory
+- [X] T076 [P] Implement lazy file tree loading in src/ui/file_tree.rs for large directories (>1000 files)
+- [X] T077 [P] Add file content caching in src/services/markdown.rs to avoid re-reading on navigation
+- [X] T078 Verify 60fps TUI performance during LLM analysis (async non-blocking)
+- [X] T079 Verify <200ms file selection response time
+- [X] T080 Verify <100MB memory baseline with 5000 file directory
 
 ### Error Handling & Edge Cases
 
-- [ ] T081 [P] Handle files with no frontmatter in src/services/frontmatter.rs (create frontmatter section)
-- [ ] T082 [P] Handle malformed frontmatter in src/services/frontmatter.rs (parse what possible, highlight errors)
-- [ ] T083 [P] Handle files with no content beyond frontmatter in src/services/llm.rs
-- [ ] T084 Implement terminal restoration on panic in src/main.rs (clean shutdown)
+- [X] T081 [P] Handle files with no frontmatter in src/services/frontmatter.rs (create frontmatter section)
+- [X] T082 [P] Handle malformed frontmatter in src/services/frontmatter.rs (parse what possible, highlight errors)
+- [X] T083 [P] Handle files with no content beyond frontmatter in src/services/llm.rs
+- [X] T084 Implement terminal restoration on panic in src/main.rs (clean shutdown)
 
 ### User Experience
 
-- [ ] T085 [P] Implement light/dark theme support in src/ui/ modules based on terminal colors
-- [ ] T086 [P] Add ASCII fallback mode in src/ui/ when --no-unicode flag set
-- [ ] T087 Add external editor integration in src/app.rs (v key opens $EDITOR/$VISUAL)
+- [X] T085 [P] Implement light/dark theme support in src/ui/ modules based on terminal colors
+- [X] T086 [P] Add ASCII fallback mode in src/ui/ when --no-unicode flag set
+- [X] T087 Add external editor integration in src/app.rs (v key opens $EDITOR/$VISUAL)
 
 ### Validation
 
-- [ ] T088 Run quickstart.md validation - verify all documented commands work
-- [ ] T089 Test with 10,000 file directory to verify startup time <500ms
-- [ ] T090 Final clippy --pedantic pass and fix any warnings
+- [X] T088 Run quickstart.md validation - verify all documented commands work
+- [X] T089 Test with 10,000 file directory to verify startup time <500ms
+- [X] T090 Final clippy --pedantic pass and fix any warnings
 
 ---
 

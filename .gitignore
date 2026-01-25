@@ -1,1 +1,26 @@
+# Rust build artifacts
 /target
+debug/
+release/
+*.rs.bk
+*.rlib
+*.prof*
+
+# IDE and editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# System files
+.DS_Store
+Thumbs.db
+*.tmp
+
+# Environment and logs
+*.log
+.env*
+
+# Profiling
+*.profraw
+*.profdata

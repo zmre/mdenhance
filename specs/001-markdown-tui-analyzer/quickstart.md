@@ -56,6 +56,8 @@ First run will download the default model (~5-10GB). Subsequent runs use the cac
 | `--show-hidden` | | `false` | Show hidden files and directories |
 | `--timeout` | | `120` | Request timeout in seconds |
 | `--no-unicode` | | | Disable Unicode characters (ASCII only) |
+| `--theme` | | `dark` | Color theme (dark or light) |
+| `--config` | | | Path to custom config file |
 
 ## Basic Usage
 
@@ -134,6 +136,9 @@ timeout = 120
 
 # Show hidden files
 show_hidden = false
+
+# Color theme (dark or light)
+theme = "dark"
 
 # Editor for viewing files (defaults to $VISUAL or $EDITOR)
 editor = "nvim"

@@ -1,0 +1,20 @@
+# Clippy configuration for mdenhance
+# See https://rust-lang.github.io/rust-clippy/
+
+# Maximum cognitive complexity for functions
+cognitive-complexity-threshold = 25
+
+# Maximum number of lines in a function
+too-many-lines-threshold = 100
+
+# Maximum number of arguments in a function
+too-many-arguments-threshold = 7
+
+# Maximum number of struct fields
+max-struct-bools = 3
+
+# Allow common patterns
+allowed-idents-below-min-chars = ["x", "y", "i", "j", "k", "n", "s", "e", "f", "id"]
+
+# Type complexity
+type-complexity-threshold = 250

@@ -1,0 +1,26 @@
+# Rust formatting configuration for mdenhance
+# See https://rust-lang.github.io/rustfmt/
+
+edition = "2024"
+max_width = 100
+tab_spaces = 4
+newline_style = "Unix"
+use_small_heuristics = "Default"
+
+# Imports
+imports_granularity = "Module"
+group_imports = "StdExternalCrate"
+reorder_imports = true
+reorder_modules = true
+
+# Format strings
+format_strings = false
+
+# Comments
+wrap_comments = false
+normalize_comments = false
+normalize_doc_attributes = false
+
+# Misc
+use_field_init_shorthand = true
+use_try_shorthand = true
