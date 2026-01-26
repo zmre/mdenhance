@@ -5,11 +5,11 @@
 
 use crate::models::{Suggestion, SuggestionStatus, SuggestionValue};
 use crate::ui::theme::Symbols;
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use ratatui::Frame;
 
 /// State for the suggestions panel.
 #[derive(Debug, Clone)]
@@ -318,10 +318,7 @@ impl SuggestionsPanel {
     /// Build the current value line (diff-style removal).
     fn build_current_line(&self, value: &SuggestionValue) -> Line<'static> {
         let display = format!("    - {}", value);
-        Line::from(Span::styled(
-            display,
-            Style::default().fg(Color::Red),
-        ))
+        Line::from(Span::styled(display, Style::default().fg(Color::Red)))
     }
 
     /// Build the suggested value line (diff-style addition).
@@ -336,9 +333,7 @@ impl SuggestionsPanel {
         };
 
         let style = if is_focused {
-            Style::default()
-                .fg(base_color)
-                .add_modifier(Modifier::BOLD)
+            Style::default().fg(base_color).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(base_color)
         };
@@ -530,9 +525,7 @@ mod tests {
     #[test]
     fn test_clear() {
         let mut panel = SuggestionsPanel::new();
-        panel.set_suggestions(vec![
-            create_test_suggestion(0, SuggestionField::Title),
-        ]);
+        panel.set_suggestions(vec![create_test_suggestion(0, SuggestionField::Title)]);
         panel.next();
 
         panel.clear();

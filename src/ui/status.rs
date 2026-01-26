@@ -2,11 +2,11 @@
 //!
 //! Displays current mode, file count, loading state, and messages.
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ratatui::Frame;
 
 /// Status bar state and rendering.
 #[derive(Debug, Clone)]
@@ -49,6 +49,12 @@ pub struct StatusBar {
 
     /// Number of marked files in file tree.
     pub marked_count: usize,
+
+    /// Current compute device display string.
+    pub compute_device: Option<String>,
+
+    /// Current model display name.
+    pub current_model: Option<String>,
 }
 
 /// Type of status message for styling.
@@ -81,6 +87,8 @@ impl Default for StatusBar {
             queue_position: None,
             queue_total: None,
             marked_count: 0,
+            compute_device: None,
+            current_model: None,
         }
     }
 }
@@ -151,13 +159,23 @@ impl StatusBar {
         self.marked_count = count;
     }
 
+    /// Set compute device display string.
+    pub fn set_compute_device(&mut self, device: Option<&str>) {
+        self.compute_device = device.map(|s| s.to_string());
+    }
+
+    /// Set current model display name.
+    pub fn set_current_model(&mut self, model: Option<&str>) {
+        self.current_model = model.map(|s| s.to_string());
+    }
+
     /// Render the status bar.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let spans = self.build_spans();
         let line = Line::from(spans);
 
-        let paragraph = Paragraph::new(line)
-            .style(Style::default().bg(Color::DarkGray).fg(Color::White));
+        let paragraph =
+            Paragraph::new(line).style(Style::default().bg(Color::DarkGray).fg(Color::White));
 
         frame.render_widget(paragraph, area);
     }
@@ -168,10 +186,7 @@ impl StatusBar {
 
         // Mode indicator with background color
         let mode_style = self.mode_style();
-        spans.push(Span::styled(
-            format!(" {} ", self.mode),
-            mode_style,
-        ));
+        spans.push(Span::styled(format!(" {} ", self.mode), mode_style));
 
         // Separator
         spans.push(Span::raw(" "));
@@ -181,7 +196,9 @@ impl StatusBar {
             let remaining = total.saturating_sub(pos);
             spans.push(Span::styled(
                 format!("[Queue] {}/{}", pos, total),
-                Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
                 format!(" | {} remaining", remaining),
@@ -194,7 +211,9 @@ impl StatusBar {
         if self.marked_count > 0 {
             spans.push(Span::styled(
                 format!("[{} marked]", self.marked_count),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::raw(" "));
         }
@@ -235,10 +254,7 @@ impl StatusBar {
         // Loading indicator
         if self.loading {
             spans.push(Span::raw(" | "));
-            let loading_text = self
-                .loading_message
-                .as_deref()
-                .unwrap_or("Loading...");
+            let loading_text = self.loading_message.as_deref().unwrap_or("Loading...");
             spans.push(Span::styled(
                 loading_text.to_string(),
                 Style::default()
@@ -250,9 +266,29 @@ impl StatusBar {
         // Message
         if let Some(ref message) = self.message {
             spans.push(Span::raw(" | "));
+            spans.push(Span::styled(message.clone(), self.message_style()));
+        }
+
+        // Compute device indicator
+        if let Some(ref device) = self.compute_device {
+            spans.push(Span::raw(" | "));
+            let (icon, color) = if device.starts_with("GPU") {
+                ("", Color::Green)
+            } else {
+                ("", Color::Yellow)
+            };
             spans.push(Span::styled(
-                message.clone(),
-                self.message_style(),
+                format!("{} {}", icon, device),
+                Style::default().fg(color),
+            ));
+        }
+
+        // Current model indicator
+        if let Some(ref model) = self.current_model {
+            spans.push(Span::raw(" | "));
+            spans.push(Span::styled(
+                format!("Model: {}", model),
+                Style::default().fg(Color::Cyan),
             ));
         }
 

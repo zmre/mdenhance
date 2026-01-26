@@ -32,7 +32,12 @@ pub struct MarkdownFile {
 
 impl MarkdownFile {
     /// Create a new MarkdownFile from parsed content.
-    pub fn new(path: PathBuf, frontmatter: Frontmatter, body: String, had_frontmatter: bool) -> Self {
+    pub fn new(
+        path: PathBuf,
+        frontmatter: Frontmatter,
+        body: String,
+        had_frontmatter: bool,
+    ) -> Self {
         Self {
             path,
             frontmatter,
@@ -71,9 +76,10 @@ impl MarkdownFile {
 }
 
 /// Current analysis state for a markdown file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum AnalysisState {
     /// Not yet analyzed.
+    #[default]
     Pending,
 
     /// LLM analysis in progress.
@@ -87,12 +93,6 @@ pub enum AnalysisState {
 
     /// Analysis failed.
     Error(String),
-}
-
-impl Default for AnalysisState {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 /// YAML metadata at the top of a markdown file.

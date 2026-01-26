@@ -6,6 +6,17 @@ authors = ["Patrick Walsh <patrick.walsh@ironcorelabs.com>"]
 license = "MIT"
 edition = "2024"
 
+[features]
+default = ["real-llm"]
+# Metal is auto-enabled on macOS during llama.cpp build
+metal = ["real-llm"]
+cuda = ["real-llm", "llama-cpp-2/cuda"]
+real-llm = ["dep:llama-cpp-2", "dep:hf-hub", "dep:indicatif"]
+mock-llm = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(feature, values(\"mock-llm\", \"real-llm\"))"] }
+
 [dependencies]
 # TUI
 ratatui = "0.30"
@@ -19,9 +30,15 @@ clap = { version = "4", features = ["derive"] }
 # Async
 tokio = { version = "1.40", features = ["full"] }
 futures = "0.3"
+async-trait = "0.1"
 
-# LLM - use git URL
-mistralrs = { git = "https://github.com/EricLBuehler/mistral.rs" }
+# LLM - llama.cpp bindings for local inference
+# Metal support is automatic on macOS, CUDA requires --features cuda
+llama-cpp-2 = { version = "0.1", optional = true }
+
+# Model downloading from HuggingFace
+hf-hub = { version = "0.4", optional = true }
+indicatif = { version = "0.17", optional = true }
 
 # File handling
 walkdir = "2"
@@ -36,6 +53,11 @@ serde_json = "1.0"
 # Error handling
 color-eyre = "0.6"
 thiserror = "2.0"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
 
 # Search
 fuzzy-matcher = "0.3"

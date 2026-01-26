@@ -29,9 +29,7 @@ impl AssetUsageMap {
 
     /// Returns true if the asset is referenced by multiple files.
     pub fn is_shared(&self, path: &Path) -> bool {
-        self.references
-            .get(path)
-            .is_some_and(|refs| refs.len() > 1)
+        self.references.get(path).is_some_and(|refs| refs.len() > 1)
     }
 
     /// Get the list of files referencing an asset.
@@ -41,10 +39,7 @@ impl AssetUsageMap {
 
     /// Add a reference from a markdown file to an asset.
     pub fn add_reference(&mut self, asset: PathBuf, from_file: PathBuf) {
-        self.references
-            .entry(asset)
-            .or_default()
-            .push(from_file);
+        self.references.entry(asset).or_default().push(from_file);
     }
 
     /// Remove all references from a specific file.
@@ -135,12 +130,11 @@ pub fn scan_assets(root: &Path, show_hidden: bool) -> Result<AssetUsageMap> {
 
     for entry in walker.into_iter().filter_map(|e| e.ok()) {
         // Skip hidden files/directories if not showing hidden
-        if !show_hidden {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with('.') {
-                    continue;
-                }
-            }
+        if !show_hidden
+            && let Some(name) = entry.file_name().to_str()
+            && name.starts_with('.')
+        {
+            continue;
         }
 
         // Only process markdown files

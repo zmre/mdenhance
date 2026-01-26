@@ -127,7 +127,11 @@ impl FileMover {
 
         // Step 1: Update references in other files FIRST
         for affected in &operation.affected_references {
-            match self.update_file_reference(&affected.source_file, &affected.current_link, &affected.updated_link) {
+            match self.update_file_reference(
+                &affected.source_file,
+                &affected.current_link,
+                &affected.updated_link,
+            ) {
                 Ok(()) => references_updated += 1,
                 Err(e) => warnings.push(format!(
                     "Failed to update reference in {}: {}",
@@ -138,11 +142,11 @@ impl FileMover {
         }
 
         // Step 2: Create destination directory if needed
-        if let Some(parent) = operation.destination.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| AppError::FileMove(format!("Failed to create directory: {}", e)))?;
-            }
+        if let Some(parent) = operation.destination.parent()
+            && !parent.exists()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| AppError::FileMove(format!("Failed to create directory: {}", e)))?;
         }
 
         // Step 3: Move the main file
@@ -156,7 +160,8 @@ impl FileMover {
                 Ok(()) => {
                     assets_moved += 1;
                     // Update asset map
-                    self.asset_map.update_asset_path(&asset_move.source, &asset_move.destination);
+                    self.asset_map
+                        .update_asset_path(&asset_move.source, &asset_move.destination);
                 }
                 Err(e) => warnings.push(format!(
                     "Failed to move asset {}: {}",
@@ -167,14 +172,19 @@ impl FileMover {
         }
 
         // Step 5: Update references in the moved file
-        if assets_moved > 0 {
-            if let Err(e) = self.update_moved_file_references(&operation.destination, &operation.assets_to_move) {
-                warnings.push(format!("Failed to update asset references in moved file: {}", e));
-            }
+        if assets_moved > 0
+            && let Err(e) =
+                self.update_moved_file_references(&operation.destination, &operation.assets_to_move)
+        {
+            warnings.push(format!(
+                "Failed to update asset references in moved file: {}",
+                e
+            ));
         }
 
         // Update file path in asset map
-        self.asset_map.update_file_path(&operation.source, &operation.destination);
+        self.asset_map
+            .update_file_path(&operation.source, &operation.destination);
 
         Ok(MoveResult {
             new_path: operation.destination.clone(),
@@ -185,7 +195,11 @@ impl FileMover {
     }
 
     /// Find all markdown files that reference the source file.
-    fn find_affected_references(&self, source: &Path, destination: &Path) -> Result<Vec<AffectedReference>> {
+    fn find_affected_references(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<Vec<AffectedReference>> {
         let mut affected = Vec::new();
 
         // Walk all markdown files in the project
@@ -239,7 +253,9 @@ impl FileMover {
 
                 // Normalize and compare
                 let resolved = resolved.canonicalize().unwrap_or(resolved);
-                let source_canonical = source.canonicalize().unwrap_or_else(|_| source.to_path_buf());
+                let source_canonical = source
+                    .canonicalize()
+                    .unwrap_or_else(|_| source.to_path_buf());
 
                 if resolved == source_canonical {
                     // Calculate new relative path from this file to the destination
@@ -289,11 +305,12 @@ impl FileMover {
     /// Move a single asset file.
     fn move_asset(&self, asset_move: &AssetMove) -> Result<()> {
         // Create destination directory if needed
-        if let Some(parent) = asset_move.destination.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| AppError::FileMove(format!("Failed to create asset directory: {}", e)))?;
-            }
+        if let Some(parent) = asset_move.destination.parent()
+            && !parent.exists()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                AppError::FileMove(format!("Failed to create asset directory: {}", e))
+            })?;
         }
 
         fs::rename(&asset_move.source, &asset_move.destination)
@@ -304,22 +321,19 @@ impl FileMover {
 
     /// Update a reference in a source file.
     fn update_file_reference(&self, file: &Path, old_link: &str, new_link: &str) -> Result<()> {
-        let content = fs::read_to_string(file)
-            .map_err(|e| AppError::file_read(file, e))?;
+        let content = fs::read_to_string(file).map_err(|e| AppError::file_read(file, e))?;
 
         let updates = vec![(old_link.to_string(), new_link.to_string())];
         let updated_content = update_references(&content, &updates);
 
-        fs::write(file, updated_content)
-            .map_err(|e| AppError::file_write(file, e))?;
+        fs::write(file, updated_content).map_err(|e| AppError::file_write(file, e))?;
 
         Ok(())
     }
 
     /// Update asset references in the moved file.
     fn update_moved_file_references(&self, file: &Path, moved_assets: &[AssetMove]) -> Result<()> {
-        let content = fs::read_to_string(file)
-            .map_err(|e| AppError::file_read(file, e))?;
+        let content = fs::read_to_string(file).map_err(|e| AppError::file_read(file, e))?;
 
         let file_parent = file.parent().unwrap_or(Path::new("."));
 
@@ -342,8 +356,7 @@ impl FileMover {
         if !updates.is_empty() {
             let updated_content = update_references(&content, &updates);
 
-            fs::write(file, updated_content)
-                .map_err(|e| AppError::file_write(file, e))?;
+            fs::write(file, updated_content).map_err(|e| AppError::file_write(file, e))?;
         }
 
         Ok(())
@@ -451,11 +464,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("images")).unwrap();
 
         // Create test files
-        fs::write(
-            dir.path().join("docs/file.md"),
-            "# Test\n\nSome content.\n",
-        )
-        .unwrap();
+        fs::write(dir.path().join("docs/file.md"), "# Test\n\nSome content.\n").unwrap();
 
         fs::write(
             dir.path().join("docs/other.md"),
@@ -463,11 +472,7 @@ mod tests {
         )
         .unwrap();
 
-        fs::write(
-            dir.path().join("images/test.png"),
-            "fake image data",
-        )
-        .unwrap();
+        fs::write(dir.path().join("images/test.png"), "fake image data").unwrap();
 
         dir
     }

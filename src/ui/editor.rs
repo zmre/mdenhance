@@ -4,11 +4,11 @@
 //! for modifying suggestion values before accepting them.
 
 use crate::models::SuggestionField;
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use ratatui::Frame;
 
 /// State for the inline text editor.
 #[derive(Debug, Clone)]
@@ -125,7 +125,9 @@ impl EditorState {
     /// Render the editor widget.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         // Calculate the popup area (centered, about 2/3 width)
-        let popup_width = (area.width * 2 / 3).max(40).min(area.width.saturating_sub(4));
+        let popup_width = (area.width * 2 / 3)
+            .max(40)
+            .min(area.width.saturating_sub(4));
         let popup_height = 3;
         let popup_x = (area.width.saturating_sub(popup_width)) / 2;
         let popup_y = (area.height.saturating_sub(popup_height)) / 2;
@@ -141,7 +143,11 @@ impl EditorState {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .border_style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
             .style(Style::default().bg(Color::Black));
 
         let inner = block.inner(popup_area);

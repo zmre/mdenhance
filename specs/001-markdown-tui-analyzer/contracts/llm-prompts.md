@@ -19,19 +19,19 @@ Output format: JSON only, no markdown formatting, no explanation.
 
 Required JSON structure:
 {
-  "title": "suggested title or null if current is good",
-  "description": "1-2 sentence summary or null",
+  "title": "short title summarizing the note or null if current is good",
+  "description": "1-2 sentence summary of content or null",
   "tags": ["tag1", "tag2"],
   "people": ["Person Name"],
   "companies": ["Company Name"]
 }
 
 Guidelines:
-- Tags: lowercase, hyphenated, relevant to content (max 10)
-- People: Full names mentioned in the content
-- Companies: Organization, project, or product names
-- Title: Only suggest if missing or clearly improvable
-- Description: Only suggest if missing
+- Tags: lowercase, hyphenated, relevant to content, topic labels (max 10)
+- People: Extract any full names mentioned in the content
+- Companies: Extract any organizations mentioned in the content
+- Title: Only suggest if missing or clearly improvable; no markdown embedded
+- Description: Only suggest if missing; no markdown or html embedded
 - Return empty arrays [] if no relevant items found
 ```
 

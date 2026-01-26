@@ -85,6 +85,32 @@ pub enum AppError {
     /// Reference update error.
     #[error("Failed to update reference in {path}: {reason}")]
     ReferenceUpdate { path: PathBuf, reason: String },
+
+    /// Model download failed.
+    #[error("Failed to download model: {0}")]
+    ModelDownload(String),
+
+    /// Model initialization failed.
+    #[error("Failed to initialize model: {0}")]
+    ModelInit(String),
+
+    /// Invalid model ID.
+    #[error("Unknown model: {0}")]
+    UnknownModel(String),
+
+    /// Insufficient memory for model.
+    #[error(
+        "Insufficient memory for model {model}: requires {required_gb}GB, available {available_gb}GB"
+    )]
+    InsufficientMemory {
+        model: String,
+        required_gb: u32,
+        available_gb: u32,
+    },
+
+    /// HuggingFace authentication required.
+    #[error("Model {0} requires HuggingFace authentication. Set HF_TOKEN environment variable.")]
+    AuthRequired(String),
 }
 
 /// Result type alias using AppError.

@@ -2,11 +2,11 @@
 //!
 //! Renders markdown content with syntax highlighting using tui-markdown.
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use ratatui::Frame;
 
 /// State for the markdown preview pane.
 #[derive(Debug, Clone, Default)]
@@ -158,7 +158,7 @@ fn render_markdown(content: &str) -> Text<'static> {
                 line.spans
                     .into_iter()
                     .map(|span| Span::styled(span.content.to_string(), span.style))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>(),
             )
         })
         .collect();
@@ -171,23 +171,23 @@ fn render_markdown_fallback(content: &str) -> Text<'static> {
         .lines()
         .map(|line| {
             // Basic markdown styling
-            if line.starts_with("# ") {
+            if let Some(stripped) = line.strip_prefix("# ") {
                 Line::from(Span::styled(
-                    line[2..].to_string(),
+                    stripped.to_string(),
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ))
-            } else if line.starts_with("## ") {
+            } else if let Some(stripped) = line.strip_prefix("## ") {
                 Line::from(Span::styled(
-                    line[3..].to_string(),
+                    stripped.to_string(),
                     Style::default()
                         .fg(Color::Blue)
                         .add_modifier(Modifier::BOLD),
                 ))
-            } else if line.starts_with("### ") {
+            } else if let Some(stripped) = line.strip_prefix("### ") {
                 Line::from(Span::styled(
-                    line[4..].to_string(),
+                    stripped.to_string(),
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),

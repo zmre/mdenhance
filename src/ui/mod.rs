@@ -10,24 +10,27 @@ mod editor;
 mod file_tree;
 mod help;
 mod layout;
+mod model_selector;
 mod preview;
 mod status;
 mod suggestions;
 mod theme;
 
-pub use editor::{render_inline_editor, EditorState};
+pub use editor::{EditorState, render_inline_editor};
 pub use file_tree::FileTree;
 #[allow(unused_imports)]
-pub use help::{render_help_overlay, HelpOverlay, KeyBinding, KeyCategory};
+pub use help::{HelpOverlay, KeyBinding, KeyCategory, render_help_overlay};
 #[allow(unused_imports)]
 pub use layout::{
-    create_confirm_area, create_help_area, create_main_layout, create_popup_area,
-    create_single_pane_layout, create_two_pane_layout, AppLayout, SinglePaneLayout, TwoPaneLayout,
+    AppLayout, SinglePaneLayout, TwoPaneLayout, create_confirm_area, create_help_area,
+    create_main_layout, create_popup_area, create_single_pane_layout, create_two_pane_layout,
 };
 #[allow(unused_imports)]
-pub use preview::{render_frontmatter_preview, render_preview, PreviewState};
+pub use model_selector::{ModelSelectorState, render_model_selector};
+#[allow(unused_imports)]
+pub use preview::{PreviewState, render_frontmatter_preview, render_preview};
 pub use status::{MessageType, StatusBar};
 #[allow(unused_imports)]
-pub use suggestions::{render_suggestions_summary, SuggestionsPanel};
+pub use suggestions::{SuggestionsPanel, render_suggestions_summary};
 #[allow(unused_imports)]
 pub use theme::{Symbols, Theme, ThemeVariant};

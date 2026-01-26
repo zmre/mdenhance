@@ -122,9 +122,9 @@ impl Theme {
             variant: ThemeVariant::Light,
             primary: Color::Blue,
             secondary: Color::Cyan,
-            success: Color::Rgb(0, 128, 0),  // Dark green
+            success: Color::Rgb(0, 128, 0),    // Dark green
             warning: Color::Rgb(184, 134, 11), // Dark goldenrod
-            error: Color::Rgb(178, 34, 34),   // Firebrick
+            error: Color::Rgb(178, 34, 34),    // Firebrick
             text: Color::Black,
             text_dim: Color::Gray,
             highlight_bg: Color::Rgb(220, 220, 220), // Light gray
@@ -132,12 +132,12 @@ impl Theme {
             border_unfocused: Color::Gray,
             status_bar_bg: Color::Rgb(200, 200, 200),
             mode_browse: Color::Blue,
-            mode_review: Color::Rgb(0, 100, 0), // Dark green
-            mode_edit: Color::Rgb(139, 0, 139),  // Dark magenta
+            mode_review: Color::Rgb(0, 100, 0),    // Dark green
+            mode_edit: Color::Rgb(139, 0, 139),    // Dark magenta
             mode_search: Color::Rgb(184, 134, 11), // Dark goldenrod
             mode_confirm: Color::Rgb(178, 34, 34), // Firebrick
-            mode_help: Color::Rgb(0, 139, 139),   // Dark cyan
-            mode_queue: Color::Rgb(186, 85, 211), // Medium orchid
+            mode_help: Color::Rgb(0, 139, 139),    // Dark cyan
+            mode_queue: Color::Rgb(186, 85, 211),  // Medium orchid
             diff_add: Color::Rgb(0, 100, 0),
             diff_remove: Color::Rgb(139, 0, 0),
             use_bold: true,
@@ -313,17 +313,17 @@ impl Symbols {
             tree_pipe: "\u{2502}",      // Box drawings light vertical
             tree_tee: "\u{251C}",       // Box drawings light vertical and right
 
-            horizontal: "\u{2500}", // Box drawings light horizontal
-            vertical: "\u{2502}",   // Box drawings light vertical
-            top_left: "\u{250C}",   // Box drawings light down and right
-            top_right: "\u{2510}", // Box drawings light down and left
-            bottom_left: "\u{2514}", // Box drawings light up and right
+            horizontal: "\u{2500}",   // Box drawings light horizontal
+            vertical: "\u{2502}",     // Box drawings light vertical
+            top_left: "\u{250C}",     // Box drawings light down and right
+            top_right: "\u{2510}",    // Box drawings light down and left
+            bottom_left: "\u{2514}",  // Box drawings light up and right
             bottom_right: "\u{2518}", // Box drawings light up and left
 
-            bullet: "\u{2022}",     // Bullet
+            bullet: "\u{2022}",      // Bullet
             arrow_right: "\u{2192}", // Rightwards arrow
-            check: "\u{2713}",      // Check mark
-            cross: "\u{2717}",      // Ballot X
+            check: "\u{2713}",       // Check mark
+            cross: "\u{2717}",       // Ballot X
             spinner_frames: &["\u{25DC}", "\u{25DD}", "\u{25DE}", "\u{25DF}"],
         }
     }

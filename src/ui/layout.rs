@@ -115,10 +115,7 @@ pub fn create_two_pane_layout(area: Rect) -> TwoPaneLayout {
     // Horizontal split for two panes
     let horizontal = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(35),
-            Constraint::Percentage(65),
-        ])
+        .constraints([Constraint::Percentage(35), Constraint::Percentage(65)])
         .split(main_area);
 
     TwoPaneLayout {

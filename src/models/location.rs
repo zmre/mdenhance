@@ -164,7 +164,10 @@ mod tests {
         );
 
         assert_eq!(suggestion.current_path, PathBuf::from("/docs/file.md"));
-        assert_eq!(suggestion.suggested_path, PathBuf::from("/docs/archive/file.md"));
+        assert_eq!(
+            suggestion.suggested_path,
+            PathBuf::from("/docs/archive/file.md")
+        );
         assert_eq!(suggestion.reasoning, "Better organization");
         assert!(suggestion.changes_directory());
         assert!(!suggestion.has_affected_references());
@@ -206,11 +209,8 @@ mod tests {
 
     #[test]
     fn test_location_suggestion_accept_reject() {
-        let mut suggestion = LocationSuggestion::new(
-            PathBuf::from("/a.md"),
-            PathBuf::from("/b/a.md"),
-            "Move it",
-        );
+        let mut suggestion =
+            LocationSuggestion::new(PathBuf::from("/a.md"), PathBuf::from("/b/a.md"), "Move it");
 
         assert!(!suggestion.is_reviewed());
         assert!(!suggestion.is_accepted());

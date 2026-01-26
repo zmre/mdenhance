@@ -44,7 +44,9 @@ impl SearchState {
     pub fn deactivate(&mut self) {
         self.active = false;
         // Save non-empty query to history
-        if !self.query.is_empty() && (self.history.is_empty() || self.history.last() != Some(&self.query)) {
+        if !self.query.is_empty()
+            && (self.history.is_empty() || self.history.last() != Some(&self.query))
+        {
             self.history.push(self.query.clone());
         }
         self.history_index = None;
@@ -149,7 +151,7 @@ impl SearchState {
     /// Navigate to the next history item.
     pub fn history_next(&mut self) {
         match self.history_index {
-            None => return, // Not in history
+            None => {} // Not in history
             Some(i) if i + 1 >= self.history.len() => {
                 // Back to current (clear)
                 self.history_index = None;

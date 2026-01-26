@@ -1,13 +1,17 @@
 //! LLM service for metadata extraction and suggestions.
 //!
-//! This module provides integration with local LLM models via mistral.rs
+//! This module provides integration with local LLM models via llama.cpp
 //! for analyzing markdown content and suggesting metadata improvements.
 
 use crate::error::{AppError, Result};
 use crate::models::{
-    Frontmatter, MarkdownFile, Suggestion, SuggestionField, SuggestionId, SuggestionValue,
+    ComputeDevice, Frontmatter, MarkdownFile, ModelLoadingState, Suggestion, SuggestionField,
+    SuggestionId, SuggestionValue,
 };
+use crate::services::inference_backend::{GenerationParams, InferenceBackend, ModelConfig};
+use crate::services::ModelRegistry;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 /// Configuration for the LLM service.
@@ -27,16 +31,37 @@ pub struct LlmConfig {
 
     /// Maximum tokens for response.
     pub max_tokens: usize,
+
+    /// Selected model ID (HuggingFace identifier).
+    pub model_id: String,
+
+    /// Detected/selected compute device.
+    pub compute_device: ComputeDevice,
+
+    /// Enable verbose debug logging.
+    pub verbose: bool,
 }
+
+/// Default model ID for the LLM service (Qwen 2.5 3B - best quality/size ratio).
+pub const DEFAULT_MODEL_ID: &str = "qwen2.5-3b";
 
 impl Default for LlmConfig {
     fn default() -> Self {
+        // Default mock_mode based on feature flag
+        #[cfg(feature = "mock-llm")]
+        let mock_mode = true;
+        #[cfg(not(feature = "mock-llm"))]
+        let mock_mode = false;
+
         Self {
             model_path: None,
             quantization: Quantization::Q4K,
-            mock_mode: true, // Default to mock mode for development
+            mock_mode,
             timeout_secs: 60,
             max_tokens: 500,
+            model_id: DEFAULT_MODEL_ID.to_string(),
+            compute_device: ComputeDevice::default(),
+            verbose: false,
         }
     }
 }
@@ -68,8 +93,22 @@ impl std::fmt::Display for Quantization {
     }
 }
 
+impl Quantization {
+    /// Parse a quantization level from a string (e.g., "q4k", "q8_0").
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "q2k" => Self::Q2K,
+            "q3k" => Self::Q3K,
+            "q4k" => Self::Q4K,
+            "q6k" => Self::Q6K,
+            "q8" | "q8_0" => Self::Q8_0,
+            _ => Self::Q4K, // Default to Q4K for unknown values
+        }
+    }
+}
+
 /// Response from LLM for metadata extraction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MetadataResponse {
     /// Suggested title (null if current is good).
     #[serde(default)]
@@ -93,7 +132,7 @@ pub struct MetadataResponse {
 }
 
 /// Response from LLM for location/move suggestions.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LocationResponse {
     /// Whether the file should be moved.
     pub should_move: bool,
@@ -107,28 +146,6 @@ pub struct LocationResponse {
     pub reasoning: Option<String>,
 }
 
-impl Default for LocationResponse {
-    fn default() -> Self {
-        Self {
-            should_move: false,
-            suggested_path: None,
-            reasoning: None,
-        }
-    }
-}
-
-impl Default for MetadataResponse {
-    fn default() -> Self {
-        Self {
-            title: None,
-            description: None,
-            tags: Vec::new(),
-            people: Vec::new(),
-            companies: Vec::new(),
-        }
-    }
-}
-
 /// LLM service for analyzing markdown files.
 pub struct LlmService {
     /// Service configuration.
@@ -136,6 +153,22 @@ pub struct LlmService {
 
     /// Whether the model is loaded and ready.
     ready: bool,
+
+    /// Inference backend (llama.cpp when real-llm, mock otherwise).
+    #[cfg(feature = "real-llm")]
+    backend: Option<Box<dyn InferenceBackend>>,
+
+    /// Current loading state for UI feedback.
+    loading_state: ModelLoadingState,
+
+    /// Model registry for validation.
+    registry: ModelRegistry,
+
+    /// Flag indicating if an analysis is currently in progress.
+    analysis_in_progress: bool,
+
+    /// Queued model switch (if analysis is in progress).
+    pending_model_switch: Option<String>,
 }
 
 impl LlmService {
@@ -144,6 +177,12 @@ impl LlmService {
         Self {
             config,
             ready: false,
+            #[cfg(feature = "real-llm")]
+            backend: None,
+            loading_state: ModelLoadingState::Idle,
+            registry: ModelRegistry::default(),
+            analysis_in_progress: false,
+            pending_model_switch: None,
         }
     }
 
@@ -165,37 +204,335 @@ impl LlmService {
         self.config.mock_mode || self.ready
     }
 
+    /// Get the current loading state.
+    pub fn loading_state(&self) -> &ModelLoadingState {
+        &self.loading_state
+    }
+
+    /// Get the compute device.
+    pub fn compute_device(&self) -> &ComputeDevice {
+        &self.config.compute_device
+    }
+
+    /// Get the currently loaded model ID.
+    pub fn current_model(&self) -> Option<&str> {
+        if self.ready || self.config.mock_mode {
+            Some(&self.config.model_id)
+        } else {
+            None
+        }
+    }
+
+    /// Get the model registry.
+    pub fn registry(&self) -> &ModelRegistry {
+        &self.registry
+    }
+
+    /// Check if the HF_TOKEN environment variable is set.
+    fn get_hf_token() -> Option<String> {
+        std::env::var("HF_TOKEN").ok()
+    }
+
+    /// Check if a model requires authentication and token is available.
+    fn check_auth_requirements(&self, model_id: &str) -> Result<()> {
+        if let Some(model_info) = self.registry.find(model_id)
+            && model_info.requires_auth
+            && Self::get_hf_token().is_none()
+        {
+            return Err(AppError::AuthRequired(model_id.to_string()));
+        }
+        Ok(())
+    }
+
     /// Initialize the LLM model.
     ///
     /// In mock mode, this is a no-op and returns immediately.
+    /// In real mode, loads the model using mistral.rs TextModelBuilder.
     pub async fn initialize(&mut self) -> Result<()> {
+        if self.config.verbose {
+            eprintln!("[VERBOSE] Initializing LLM service...");
+            eprintln!("[VERBOSE]   Model: {}", self.config.model_id);
+            eprintln!("[VERBOSE]   Mock mode: {}", self.config.mock_mode);
+            eprintln!("[VERBOSE]   Quantization: {}", self.config.quantization);
+            eprintln!("[VERBOSE]   Compute device: {:?}", self.config.compute_device);
+        }
+
         if self.config.mock_mode {
+            if self.config.verbose {
+                eprintln!("[VERBOSE] Mock mode enabled - skipping model load");
+            }
             self.ready = true;
+            self.loading_state = ModelLoadingState::ready(&self.config.model_id, 0.0);
             return Ok(());
         }
 
-        // TODO: Real LLM initialization with mistral.rs
-        // For now, we'll use mock mode only
-        Err(AppError::LlmModelLoad(
-            "Real LLM not yet implemented. Use mock mode.".to_string(),
-        ))
+        // Check auth requirements before loading
+        self.check_auth_requirements(&self.config.model_id)?;
+
+        if self.config.verbose {
+            eprintln!("[VERBOSE] Loading model from HuggingFace: {}", self.config.model_id);
+        }
+
+        self.load_model_internal(&self.config.model_id.clone())
+            .await
+    }
+
+    /// Check if there is likely sufficient memory for the model.
+    /// Returns Ok if memory appears sufficient, or Err with warning if not.
+    fn check_memory_requirements(&self, model_id: &str) -> Result<()> {
+        if let Some(model_info) = self.registry.find(model_id) {
+            // Check GPU memory if using GPU
+            if self.config.compute_device.is_gpu() {
+                // For GPU, we check VRAM requirement
+                if let ComputeDevice::Cuda { vram_gb, .. } = &self.config.compute_device
+                    && *vram_gb > 0
+                    && *vram_gb < model_info.min_vram_gb
+                {
+                    return Err(AppError::InsufficientMemory {
+                        model: model_id.to_string(),
+                        required_gb: model_info.min_vram_gb,
+                        available_gb: *vram_gb,
+                    });
+                }
+                // Metal doesn't expose VRAM easily, so we skip the check
+            }
+            // Note: RAM checking requires platform-specific APIs
+            // For now, we rely on the runtime OOM detection
+        }
+        Ok(())
+    }
+
+    /// Internal model loading implementation using llama.cpp backend.
+    async fn load_model_internal(&mut self, model_id: &str) -> Result<()> {
+        let start_time = Instant::now();
+
+        // Update loading state
+        self.loading_state = ModelLoadingState::loading(model_id);
+
+        // Check auth requirements
+        self.check_auth_requirements(model_id)?;
+
+        // Check memory requirements before loading
+        self.check_memory_requirements(model_id)?;
+
+        #[cfg(feature = "real-llm")]
+        {
+            use crate::services::llama_backend::LlamaInferenceBackend;
+            use crate::services::model_downloader::download_model_async;
+
+            // Get model info from registry
+            let model_info = self.registry.find(model_id).ok_or_else(|| {
+                AppError::UnknownModel(model_id.to_string())
+            })?;
+
+            // Update loading state with progress
+            self.loading_state = ModelLoadingState::loading_with_progress(
+                model_id,
+                0.1,
+                "Downloading model (if needed)...",
+            );
+
+            // Download the GGUF model if not cached
+            let model_path = download_model_async(model_info, None).await.inspect_err(|e| {
+                self.loading_state = ModelLoadingState::error(model_id, e.to_string());
+            })?;
+
+            self.loading_state = ModelLoadingState::loading_with_progress(
+                model_id,
+                0.3,
+                "Initializing llama.cpp backend...",
+            );
+
+            // Create the backend
+            let mut backend = LlamaInferenceBackend::with_verbose(self.config.verbose);
+
+            // Configure model loading
+            let n_gpu_layers = if self.config.compute_device.is_gpu() { -1 } else { 0 };
+            let model_config = ModelConfig::new(&model_path)
+                .with_gpu_layers(n_gpu_layers)
+                .with_context_size(model_info.context_size)
+                .with_compute_device(self.config.compute_device.clone())
+                .with_verbose(self.config.verbose);
+
+            self.loading_state = ModelLoadingState::loading_with_progress(
+                model_id,
+                0.5,
+                "Loading model weights...",
+            );
+
+            // Load the model
+            backend.load_model(&model_path, &model_config).await.inspect_err(|e| {
+                self.loading_state = ModelLoadingState::error(model_id, e.to_string());
+            })?;
+
+            self.backend = Some(Box::new(backend));
+        }
+
+        let load_time = start_time.elapsed().as_secs_f32();
+        self.config.model_id = model_id.to_string();
+        self.ready = true;
+        self.loading_state = ModelLoadingState::ready(model_id, load_time);
+
+        Ok(())
+    }
+
+    /// Switch to a different model.
+    ///
+    /// If an analysis is in progress, queues the switch for after completion.
+    pub async fn switch_model(&mut self, model_id: &str) -> Result<()> {
+        // Validate the model exists in registry
+        if self.registry.find(model_id).is_none() {
+            return Err(AppError::UnknownModel(model_id.to_string()));
+        }
+
+        // If analysis is in progress, queue the switch
+        if self.analysis_in_progress {
+            self.pending_model_switch = Some(model_id.to_string());
+            return Ok(());
+        }
+
+        // If already using this model, no-op
+        if self.config.model_id == model_id && self.ready {
+            return Ok(());
+        }
+
+        // In mock mode, just update the config
+        if self.config.mock_mode {
+            self.config.model_id = model_id.to_string();
+            self.loading_state = ModelLoadingState::ready(model_id, 0.0);
+            return Ok(());
+        }
+
+        // Drop old backend to free memory
+        #[cfg(feature = "real-llm")]
+        {
+            if let Some(ref mut backend) = self.backend {
+                backend.unload();
+            }
+            self.backend = None;
+        }
+        self.ready = false;
+
+        // Load the new model
+        self.load_model_internal(model_id).await
+    }
+
+    /// Process any pending model switch after analysis completes.
+    async fn process_pending_switch(&mut self) -> Result<()> {
+        if let Some(model_id) = self.pending_model_switch.take() {
+            self.switch_model(&model_id).await?;
+        }
+        Ok(())
     }
 
     /// Analyze a markdown file and generate metadata suggestions.
-    pub async fn analyze(&self, file: &MarkdownFile) -> Result<Vec<Suggestion>> {
+    pub async fn analyze(&mut self, file: &MarkdownFile) -> Result<Vec<Suggestion>> {
         if self.config.mock_mode {
+            if self.config.verbose {
+                eprintln!("[VERBOSE] Using MOCK mode - no real LLM inference");
+                eprintln!("[VERBOSE] File: {:?}", file.path);
+            }
             return Ok(self.generate_mock_suggestions(file));
         }
 
-        // TODO: Real LLM inference
-        Err(AppError::LlmInference(
-            "Real LLM not yet implemented. Use mock mode.".to_string(),
+        #[cfg(feature = "real-llm")]
+        {
+            if self.config.verbose {
+                eprintln!("[VERBOSE] Using REAL LLM inference");
+                eprintln!("[VERBOSE] Model loaded: {}", self.ready);
+            }
+            self.analysis_in_progress = true;
+            let result = self.analyze_with_model(file).await;
+            self.analysis_in_progress = false;
+
+            // Process any pending model switch
+            self.process_pending_switch().await?;
+
+            result
+        }
+
+        #[cfg(feature = "mock-llm")]
+        {
+            if self.config.verbose {
+                eprintln!("[VERBOSE] Compiled with mock-llm feature - using mock suggestions");
+            }
+            Ok(self.generate_mock_suggestions(file))
+        }
+    }
+
+    /// Perform real inference using the loaded model.
+    #[cfg(feature = "real-llm")]
+    async fn analyze_with_model(&self, file: &MarkdownFile) -> Result<Vec<Suggestion>> {
+        let backend = self.backend.as_ref().ok_or_else(|| {
+            AppError::LlmInference("Model not loaded. Call initialize() first.".to_string())
+        })?;
+
+        // Build the prompt - serialize frontmatter to YAML
+        let frontmatter_yaml = serde_yml::to_string(&file.frontmatter).unwrap_or_default();
+        let system_prompt = Self::system_prompt();
+        let user_prompt = Self::user_prompt(&frontmatter_yaml, &file.body);
+
+        // Verbose logging: show prompts being sent
+        if self.config.verbose {
+            eprintln!("\n{}", "=".repeat(80));
+            eprintln!("[VERBOSE] Analyzing file: {:?}", file.path);
+            eprintln!("[VERBOSE] Model: {}", self.config.model_id);
+            eprintln!("[VERBOSE] Quantization: {}", self.config.quantization);
+            eprintln!("{}", "-".repeat(80));
+            eprintln!("[VERBOSE] SYSTEM PROMPT:");
+            eprintln!("{}", system_prompt);
+            eprintln!("{}", "-".repeat(80));
+            eprintln!("[VERBOSE] USER PROMPT:");
+            eprintln!("{}", user_prompt);
+            eprintln!("{}", "-".repeat(80));
+        }
+
+        // Configure generation parameters
+        let gen_params = GenerationParams {
+            max_tokens: self.config.max_tokens,
+            temperature: 0.3, // Lower temperature for more consistent JSON output
+            top_p: 0.9,
+            stop_sequences: vec!["```".to_string(), "\n\n\n".to_string()],
+        };
+
+        // Send the request with timing
+        let start_time = Instant::now();
+        let content = backend
+            .generate(system_prompt, &user_prompt, &gen_params)
+            .await?;
+        let elapsed = start_time.elapsed();
+
+        // Verbose logging: show LLM response
+        if self.config.verbose {
+            eprintln!("[VERBOSE] LLM RESPONSE (took {:.2}s):", elapsed.as_secs_f64());
+            eprintln!("{}", content);
+            eprintln!("{}", "=".repeat(80));
+        }
+
+        // Parse the response
+        let metadata_response = Self::parse_response(&content)?;
+
+        // Verbose logging: show parsed response
+        if self.config.verbose {
+            eprintln!("[VERBOSE] PARSED RESPONSE:");
+            eprintln!("  title: {:?}", metadata_response.title);
+            eprintln!("  description: {:?}", metadata_response.description);
+            eprintln!("  tags: {:?}", metadata_response.tags);
+            eprintln!("  people: {:?}", metadata_response.people);
+            eprintln!("  companies: {:?}", metadata_response.companies);
+            eprintln!("{}", "=".repeat(80));
+        }
+
+        // Convert to suggestions
+        Ok(Self::response_to_suggestions(
+            &metadata_response,
+            &file.frontmatter,
         ))
     }
 
     /// Analyze with streaming response (tokens sent via channel).
     pub async fn analyze_streaming(
-        &self,
+        &mut self,
         file: &MarkdownFile,
         token_tx: mpsc::Sender<String>,
     ) -> Result<Vec<Suggestion>> {
@@ -207,10 +544,44 @@ impl LlmService {
             return Ok(self.generate_mock_suggestions(file));
         }
 
-        // TODO: Real streaming inference
-        Err(AppError::LlmInference(
-            "Real LLM not yet implemented. Use mock mode.".to_string(),
-        ))
+        #[cfg(feature = "real-llm")]
+        {
+            self.analysis_in_progress = true;
+            let result = self.analyze_streaming_with_model(file, token_tx).await;
+            self.analysis_in_progress = false;
+
+            // Process any pending model switch
+            self.process_pending_switch().await?;
+
+            result
+        }
+
+        #[cfg(feature = "mock-llm")]
+        {
+            let _ = token_tx;
+            Ok(self.generate_mock_suggestions(file))
+        }
+    }
+
+    /// Streaming inference with the loaded model.
+    /// Note: For now, streaming reuses the non-streaming implementation
+    /// and sends progress updates via token_tx.
+    #[cfg(feature = "real-llm")]
+    async fn analyze_streaming_with_model(
+        &self,
+        file: &MarkdownFile,
+        token_tx: mpsc::Sender<String>,
+    ) -> Result<Vec<Suggestion>> {
+        // Send initial progress
+        let _ = token_tx.send("Analyzing...".to_string()).await;
+
+        // Use the non-streaming implementation
+        let result = self.analyze_with_model(file).await;
+
+        // Send completion
+        let _ = token_tx.send("Complete".to_string()).await;
+
+        result
     }
 
     /// Generate mock suggestions based on file content.
@@ -221,15 +592,15 @@ impl LlmService {
         // Check for empty body - limited suggestions possible
         if file.body.trim().is_empty() {
             // With no body content, we can only suggest based on filename
-            if !file.frontmatter.has_title() {
-                if let Some(title) = self.extract_title_from_filename(file) {
-                    suggestions.push(Suggestion::new(
-                        SuggestionId::new(id),
-                        SuggestionField::Title,
-                        None,
-                        SuggestionValue::single(title),
-                    ));
-                }
+            if !file.frontmatter.has_title()
+                && let Some(title) = self.extract_title_from_filename(file)
+            {
+                suggestions.push(Suggestion::new(
+                    SuggestionId::new(id),
+                    SuggestionField::Title,
+                    None,
+                    SuggestionValue::single(title),
+                ));
             }
             return suggestions;
         }
@@ -309,12 +680,14 @@ impl LlmService {
         let filename = file.file_name()?;
 
         // Remove extension
-        let stem = filename.strip_suffix(".md").or_else(|| filename.strip_suffix(".markdown")).unwrap_or(filename);
+        let stem = filename
+            .strip_suffix(".md")
+            .or_else(|| filename.strip_suffix(".markdown"))
+            .unwrap_or(filename);
 
         // Convert hyphens/underscores to spaces and title case
         let title: String = stem
-            .replace('-', " ")
-            .replace('_', " ")
+            .replace(['-', '_'], " ")
             .split_whitespace()
             .map(|word| {
                 let mut chars = word.chars();
@@ -329,11 +702,7 @@ impl LlmService {
             .collect::<Vec<_>>()
             .join(" ");
 
-        if title.is_empty() {
-            None
-        } else {
-            Some(title)
-        }
+        if title.is_empty() { None } else { Some(title) }
     }
 
     /// Extract a title from the markdown body.
@@ -341,8 +710,8 @@ impl LlmService {
         // Look for first H1 heading
         for line in body.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with("# ") {
-                return Some(trimmed[2..].trim().to_string());
+            if let Some(stripped) = trimmed.strip_prefix("# ") {
+                return Some(stripped.trim().to_string());
             }
         }
         None
@@ -444,7 +813,9 @@ impl LlmService {
             // Look for @mentions
             for word in line.split_whitespace() {
                 if word.starts_with('@') {
-                    let name = word.trim_start_matches('@').trim_matches(|c: char| !c.is_alphanumeric());
+                    let name = word
+                        .trim_start_matches('@')
+                        .trim_matches(|c: char| !c.is_alphanumeric());
                     if !name.is_empty() && name.len() > 2 {
                         people.push(name.to_string());
                     }
@@ -507,29 +878,28 @@ impl LlmService {
         let trimmed = response.trim();
 
         // Check for markdown code block
-        if trimmed.starts_with("```json") {
-            if let Some(end) = trimmed.rfind("```") {
-                let start = "```json".len();
-                if end > start {
-                    return trimmed[start..end].trim().to_string();
-                }
+        if trimmed.starts_with("```json")
+            && let Some(end) = trimmed.rfind("```")
+        {
+            let start = "```json".len();
+            if end > start {
+                return trimmed[start..end].trim().to_string();
             }
         }
 
         // Check for generic code block
-        if trimmed.starts_with("```") {
-            if let Some(end) = trimmed[3..].find("```") {
-                return trimmed[3..3 + end].trim().to_string();
-            }
+        if trimmed.starts_with("```")
+            && let Some(end) = trimmed[3..].find("```")
+        {
+            return trimmed[3..3 + end].trim().to_string();
         }
 
         // Try to find JSON object boundaries
-        if let Some(start) = trimmed.find('{') {
-            if let Some(end) = trimmed.rfind('}') {
-                if end > start {
-                    return trimmed[start..=end].to_string();
-                }
-            }
+        if let Some(start) = trimmed.find('{')
+            && let Some(end) = trimmed.rfind('}')
+            && end > start
+        {
+            return trimmed[start..=end].to_string();
         }
 
         trimmed.to_string()
@@ -544,34 +914,37 @@ impl LlmService {
         let mut id = 0;
 
         // Title suggestion
-        if let Some(ref title) = response.title {
-            if !title.is_empty() {
-                let current = frontmatter.title.as_ref().map(|t| SuggestionValue::single(t.clone()));
-                suggestions.push(Suggestion::new(
-                    SuggestionId::new(id),
-                    SuggestionField::Title,
-                    current,
-                    SuggestionValue::single(title.clone()),
-                ));
-                id += 1;
-            }
+        if let Some(ref title) = response.title
+            && !title.is_empty()
+        {
+            let current = frontmatter
+                .title
+                .as_ref()
+                .map(|t| SuggestionValue::single(t.clone()));
+            suggestions.push(Suggestion::new(
+                SuggestionId::new(id),
+                SuggestionField::Title,
+                current,
+                SuggestionValue::single(title.clone()),
+            ));
+            id += 1;
         }
 
         // Description suggestion
-        if let Some(ref desc) = response.description {
-            if !desc.is_empty() {
-                let current = frontmatter
-                    .description
-                    .as_ref()
-                    .map(|d| SuggestionValue::single(d.clone()));
-                suggestions.push(Suggestion::new(
-                    SuggestionId::new(id),
-                    SuggestionField::Description,
-                    current,
-                    SuggestionValue::single(desc.clone()),
-                ));
-                id += 1;
-            }
+        if let Some(ref desc) = response.description
+            && !desc.is_empty()
+        {
+            let current = frontmatter
+                .description
+                .as_ref()
+                .map(|d| SuggestionValue::single(d.clone()));
+            suggestions.push(Suggestion::new(
+                SuggestionId::new(id),
+                SuggestionField::Description,
+                current,
+                SuggestionValue::single(desc.clone()),
+            ));
+            id += 1;
         }
 
         // Tags suggestion
@@ -732,11 +1105,12 @@ First 500 chars: {}",
     pub fn parse_location_response(json: &str) -> Result<LocationResponse> {
         let json_str = Self::extract_json(json);
 
-        serde_json::from_str(&json_str)
-            .map_err(|e| AppError::LlmInference(format!("Failed to parse location response: {}", e)))
+        serde_json::from_str(&json_str).map_err(|e| {
+            AppError::LlmInference(format!("Failed to parse location response: {}", e))
+        })
     }
 
-    /// Analyze a file for location suggestions (mock implementation).
+    /// Analyze a file for location suggestions.
     pub async fn analyze_location(
         &self,
         file: &MarkdownFile,
@@ -749,7 +1123,9 @@ First 500 chars: {}",
             // Mock: suggest moving files with "meeting" in the name to a meetings folder
             if let Some(name) = file.file_name() {
                 let name_lower = name.to_lowercase();
-                if name_lower.contains("meeting") && !file.path.to_string_lossy().contains("meetings") {
+                if name_lower.contains("meeting")
+                    && !file.path.to_string_lossy().contains("meetings")
+                {
                     // Check if meetings folder exists in the tree
                     if folder_tree.contains("meetings/") {
                         let suggested = root.join("meetings").join(name);
@@ -764,10 +1140,64 @@ First 500 chars: {}",
             return Ok(None);
         }
 
-        // Real LLM implementation would go here
-        Err(AppError::LlmInference(
-            "Real LLM not yet implemented. Use mock mode.".to_string(),
-        ))
+        #[cfg(feature = "real-llm")]
+        {
+            let backend = self.backend.as_ref().ok_or_else(|| {
+                AppError::LlmInference("Model not loaded. Call initialize() first.".to_string())
+            })?;
+
+            // Build the prompt
+            let current_path = file.path.display().to_string();
+            let user_prompt = Self::location_user_prompt(
+                &current_path,
+                folder_tree,
+                file.frontmatter.title.as_deref(),
+                &file.frontmatter.tags,
+                &file.body[..file.body.len().min(500)],
+            );
+
+            let gen_params = GenerationParams {
+                max_tokens: 256,
+                temperature: 0.2,
+                top_p: 0.9,
+                stop_sequences: vec!["```".to_string()],
+            };
+
+            let content = backend
+                .generate(Self::location_system_prompt(), &user_prompt, &gen_params)
+                .await?;
+
+            let location_response = Self::parse_location_response(&content)?;
+
+            if location_response.should_move
+                && let Some(suggested_path) = location_response.suggested_path
+            {
+                let suggested = root.join(&suggested_path);
+                let reasoning = location_response
+                    .reasoning
+                    .unwrap_or_else(|| "Suggested by LLM".to_string());
+                return Ok(Some(LocationSuggestion::new(
+                    file.path.clone(),
+                    suggested,
+                    &reasoning,
+                )));
+            }
+
+            Ok(None)
+        }
+
+        #[cfg(feature = "mock-llm")]
+        Ok(None)
+    }
+
+    /// Update the loading state (for external progress tracking).
+    pub fn set_loading_state(&mut self, state: ModelLoadingState) {
+        self.loading_state = state;
+    }
+
+    /// Get a mutable reference to the loading state.
+    pub fn loading_state_mut(&mut self) -> &mut ModelLoadingState {
+        &mut self.loading_state
     }
 }
 
@@ -788,7 +1218,11 @@ mod tests {
     #[test]
     fn test_llm_config_default() {
         let config = LlmConfig::default();
+        // mock_mode depends on feature flag
+        #[cfg(feature = "mock-llm")]
         assert!(config.mock_mode);
+        #[cfg(feature = "real-llm")]
+        assert!(!config.mock_mode);
         assert_eq!(config.timeout_secs, 60);
         assert_eq!(config.max_tokens, 500);
     }
@@ -838,7 +1272,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_mock_analyze() {
-        let service = LlmService::mock();
+        let mut service = LlmService::mock();
         let file = create_test_file(
             "# Meeting Notes\n\nDiscussed the project with @alice and @bob.",
             Frontmatter::default(),
@@ -848,9 +1282,11 @@ mod tests {
         assert!(!suggestions.is_empty());
 
         // Should have title suggestion
-        assert!(suggestions
-            .iter()
-            .any(|s| s.field == SuggestionField::Title));
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.field == SuggestionField::Title)
+        );
     }
 
     #[test]
@@ -897,15 +1333,17 @@ mod tests {
         let suggestions = LlmService::response_to_suggestions(&response, &frontmatter);
 
         assert_eq!(suggestions.len(), 3);
-        assert!(suggestions
-            .iter()
-            .any(|s| s.field == SuggestionField::Title));
-        assert!(suggestions
-            .iter()
-            .any(|s| s.field == SuggestionField::Description));
-        assert!(suggestions
-            .iter()
-            .any(|s| s.field == SuggestionField::Tags));
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.field == SuggestionField::Title)
+        );
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.field == SuggestionField::Description)
+        );
+        assert!(suggestions.iter().any(|s| s.field == SuggestionField::Tags));
     }
 
     #[test]
@@ -958,7 +1396,10 @@ mod tests {
         let response = LlmService::parse_location_response(json).unwrap();
 
         assert!(response.should_move);
-        assert_eq!(response.suggested_path, Some("meetings/q4-planning.md".to_string()));
+        assert_eq!(
+            response.suggested_path,
+            Some("meetings/q4-planning.md".to_string())
+        );
         assert_eq!(response.reasoning, Some("Better organization".to_string()));
     }
 
@@ -984,7 +1425,10 @@ mod tests {
         let folder_tree = "docs/\nmeetings/\narchive/";
         let root = PathBuf::from("/");
 
-        let suggestion = service.analyze_location(&file, folder_tree, &root).await.unwrap();
+        let suggestion = service
+            .analyze_location(&file, folder_tree, &root)
+            .await
+            .unwrap();
 
         // Should suggest moving to meetings folder
         assert!(suggestion.is_some());
@@ -1005,7 +1449,10 @@ mod tests {
         let folder_tree = "docs/\nmeetings/\narchive/";
         let root = PathBuf::from("/");
 
-        let suggestion = service.analyze_location(&file, folder_tree, &root).await.unwrap();
+        let suggestion = service
+            .analyze_location(&file, folder_tree, &root)
+            .await
+            .unwrap();
 
         // Should not suggest moving regular files
         assert!(suggestion.is_none());

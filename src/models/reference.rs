@@ -178,15 +178,30 @@ mod tests {
 
     #[test]
     fn test_link_kind_classify() {
-        assert_eq!(LinkKind::classify("https://example.com"), LinkKind::External);
+        assert_eq!(
+            LinkKind::classify("https://example.com"),
+            LinkKind::External
+        );
         assert_eq!(LinkKind::classify("http://example.com"), LinkKind::External);
-        assert_eq!(LinkKind::classify("mailto:test@example.com"), LinkKind::External);
-        assert_eq!(LinkKind::classify("/absolute/path.md"), LinkKind::AbsoluteFile);
+        assert_eq!(
+            LinkKind::classify("mailto:test@example.com"),
+            LinkKind::External
+        );
+        assert_eq!(
+            LinkKind::classify("/absolute/path.md"),
+            LinkKind::AbsoluteFile
+        );
         assert_eq!(LinkKind::classify("./relative.md"), LinkKind::RelativeFile);
-        assert_eq!(LinkKind::classify("../parent/file.md"), LinkKind::RelativeFile);
+        assert_eq!(
+            LinkKind::classify("../parent/file.md"),
+            LinkKind::RelativeFile
+        );
         assert_eq!(LinkKind::classify("file.md"), LinkKind::RelativeFile);
         assert_eq!(LinkKind::classify("#section"), LinkKind::Fragment);
-        assert_eq!(LinkKind::classify("data:image/png;base64,xxx"), LinkKind::DataUri);
+        assert_eq!(
+            LinkKind::classify("data:image/png;base64,xxx"),
+            LinkKind::DataUri
+        );
     }
 
     #[test]

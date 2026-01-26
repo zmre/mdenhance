@@ -52,6 +52,26 @@
         strictDeps = true;
         pname = "mdenhance";
         inherit version;
+        nativeBuildInputs = with pkgs; [
+          cmake # Required for llama-cpp-sys-2
+          python312
+          iconv
+        ];
+        buildInputs = with pkgs;
+          lib.optionals stdenv.isLinux [
+            libtommath
+            vulkan-headers
+            vulkan-loader
+            cudaPackages.cudatoolkit
+            cudaPackages.cudnn
+            cudaPackages.nccl
+            cudaPackages.cuda_cccl
+          ]
+          ++ lib.optionals stdenv.isDarwin [
+            # apple-sdk_26 bundles Metal, MetalKit, Accelerate, CoreVideo, CoreGraphics
+            # frameworks automatically (new SDK pattern per NixOS/nixpkgs#346043)
+            pkgs.apple-sdk_26
+          ];
       };
 
       # Build dependencies only (cached separately from source changes)
@@ -64,9 +84,17 @@
       # Core CLI binary (all platforms) - no app bundle, no QuickLook
       packages.mdenhance = craneLib.buildPackage (commonArgs
         // {
-          cargoExtraArgs = "--locked --all-features";
+          # Default includes real-llm (CPU inference)
+          # For GPU: use --features metal (macOS) or --features cuda (NVIDIA)
+          cargoExtraArgs = "--locked " + pkgs.lib.optionalString pkgs.stdenv.isDarwin "--features metal";
           doCheck = false; # Tests run separately via packages.tests
           inherit cargoArtifacts;
+
+          # Force cmake to reconfigure (workaround for crane cache path mismatch)
+          preBuild = ''
+            find target -name "CMakeCache.txt" -delete 2>/dev/null || true
+          '';
+
           meta = with pkgs.lib; {
             description = "mdenhance markdown metadata enhancer tui";
             homepage = "https://github.com/zmre/mdenhance";
@@ -81,19 +109,31 @@
         // {
           inherit cargoArtifacts;
           cargoClippyExtraArgs = "--all-targets -- -D warnings";
+          # Force cmake to reconfigure (workaround for crane cache path mismatch)
+          preBuild = ''
+            find target -name "CMakeCache.txt" -delete 2>/dev/null || true
+          '';
         });
 
-      # Test - runs all tests with all features enabled
+      # Test - runs all tests with default features (mock-llm)
       packages.tests = craneLib.cargoTest (commonArgs
         // {
           inherit cargoArtifacts;
-          cargoTestExtraArgs = "--all-features";
+          cargoTestExtraArgs = "";
+          # Force cmake to reconfigure (workaround for crane cache path mismatch)
+          preBuild = ''
+            find target -name "CMakeCache.txt" -delete 2>/dev/null || true
+          '';
         });
 
       # Format check
       packages.fmt = craneLib.cargoFmt (commonArgs
         // {
           inherit cargoArtifacts;
+          # Force cmake to reconfigure (workaround for crane cache path mismatch)
+          preBuild = ''
+            find target -name "CMakeCache.txt" -delete 2>/dev/null || true
+          '';
         });
 
       packages.default = packages.mdenhance;
@@ -116,20 +156,23 @@
         inputsFrom = [packages.mdenhance];
         packages = with pkgs; [
           cargo-watch
+          cmake
         ];
 
         RUST_LOG = "mdenhance=debug";
 
-        # shellHook = ''
-        #   # Configure git hooks if in a git repo and not already set
-        #   if git rev-parse --git-dir > /dev/null 2>&1; then
-        #     current_hooks_path=$(git config --local core.hooksPath 2>/dev/null || echo "")
-        #     if [[ "$current_hooks_path" != ".githooks" ]]; then
-        #       git config --local core.hooksPath .githooks
-        #       echo "Configured git hooks: core.hooksPath = .githooks"
-        #     fi
-        #   fi
-        # '';
+        # Metal toolchain access for macOS dev shells
+        shellHook = pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+          # Prepend /usr/bin to override nix's xcrun wrapper
+          export PATH="/usr/bin:$PATH"
+          export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+          export SDKROOT="$(/usr/bin/xcrun --show-sdk-path 2>/dev/null || echo "")"
+
+          # Check Metal Toolchain availability
+          if ! /usr/bin/xcrun metal --version &>/dev/null; then
+            echo "Warning: Metal toolchain not found. Run: xcodebuild -downloadComponent MetalToolchain"
+          fi
+        '';
       };
     });
 }

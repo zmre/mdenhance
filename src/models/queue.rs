@@ -224,10 +224,8 @@ mod tests {
 
     #[test]
     fn test_queue_next_and_complete() {
-        let mut queue = AnalysisQueue::from_files(vec![
-            PathBuf::from("/a.md"),
-            PathBuf::from("/b.md"),
-        ]);
+        let mut queue =
+            AnalysisQueue::from_files(vec![PathBuf::from("/a.md"), PathBuf::from("/b.md")]);
 
         let first = queue.next();
         assert_eq!(first, Some(PathBuf::from("/a.md")));

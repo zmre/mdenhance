@@ -3,12 +3,12 @@
 //! Wraps tui-tree-widget to provide hierarchical file navigation
 //! with fuzzy search filtering support.
 
-use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use fuzzy_matcher::skim::SkimMatcherV2;
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Block;
-use ratatui::Frame;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tui_tree_widget::{Tree, TreeItem, TreeState};
@@ -82,7 +82,9 @@ impl FileTree {
                         .strip_prefix(&self.root_dir)
                         .unwrap_or(path)
                         .to_string_lossy();
-                    self.matcher.fuzzy_match(&rel_path, &self.filter_query).is_some()
+                    self.matcher
+                        .fuzzy_match(&rel_path, &self.filter_query)
+                        .is_some()
                 })
                 .collect()
         };
@@ -105,9 +107,7 @@ impl FileTree {
 
         // Create tree items for files
         for path in &filtered_files {
-            let _rel_path = path
-                .strip_prefix(&self.root_dir)
-                .unwrap_or(path);
+            let _rel_path = path.strip_prefix(&self.root_dir).unwrap_or(path);
             let id = path.to_string_lossy().to_string();
             let base_name = path
                 .file_name()
@@ -121,7 +121,8 @@ impl FileTree {
                 format!("[ ] {}", base_name)
             };
 
-            self.path_to_id.insert(path.to_string_lossy().to_string(), id.clone());
+            self.path_to_id
+                .insert(path.to_string_lossy().to_string(), id.clone());
             self.id_to_path.insert(id.clone(), (*path).clone());
 
             let parent_dir = path.parent().unwrap_or(Path::new(""));
@@ -141,6 +142,7 @@ impl FileTree {
     }
 
     /// Recursively build tree items for a directory level.
+    #[allow(clippy::only_used_in_recursion)]
     fn build_tree_level(
         &mut self,
         dir: &Path,
@@ -173,8 +175,7 @@ impl FileTree {
 
             if !children.is_empty() {
                 items.push(
-                    TreeItem::new(id, format!("{}/", dir_name), children)
-                        .expect("valid tree item"),
+                    TreeItem::new(id, format!("{}/", dir_name), children).expect("valid tree item"),
                 );
             }
         }
@@ -240,17 +241,14 @@ impl FileTree {
 
     /// Get the currently selected file path.
     pub fn selected_path(&self) -> Option<&PathBuf> {
-        self.state
-            .selected()
-            .last()
-            .and_then(|id| {
-                // Skip directory entries
-                if id.starts_with("dir:") {
-                    None
-                } else {
-                    self.id_to_path.get(id)
-                }
-            })
+        self.state.selected().last().and_then(|id| {
+            // Skip directory entries
+            if id.starts_with("dir:") {
+                None
+            } else {
+                self.id_to_path.get(id)
+            }
+        })
     }
 
     /// Get the currently selected identifier.
@@ -502,14 +500,17 @@ mod tests {
         let mut tree = FileTree::new(files, PathBuf::from("/root"));
 
         // Mark multiple files
-        tree.marked_files.insert(PathBuf::from("/root/docs/readme.md"));
-        tree.marked_files.insert(PathBuf::from("/root/notes/todo.md"));
+        tree.marked_files
+            .insert(PathBuf::from("/root/docs/readme.md"));
+        tree.marked_files
+            .insert(PathBuf::from("/root/notes/todo.md"));
         tree.rebuild_tree();
 
         assert_eq!(tree.marked_count(), 2);
 
         // Unmark one
-        tree.marked_files.remove(&PathBuf::from("/root/docs/readme.md"));
+        tree.marked_files
+            .remove(&PathBuf::from("/root/docs/readme.md"));
         tree.rebuild_tree();
 
         assert_eq!(tree.marked_count(), 1);

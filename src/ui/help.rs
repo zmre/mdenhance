@@ -2,10 +2,10 @@
 //!
 //! Shows a centered popup with all available keybindings.
 
+use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
-use ratatui::Frame;
 
 use super::layout::create_help_area;
 

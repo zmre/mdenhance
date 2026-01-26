@@ -100,6 +100,10 @@ pub enum KeyAction {
     /// Mark file for batch processing (Space in browse mode)
     Mark,
 
+    // Model operations
+    /// Open model selection overlay (M)
+    ModelSelect,
+
     /// Unknown key - not mapped to any action
     Unknown,
 }
@@ -199,6 +203,9 @@ pub fn map_browse_key(key: &KeyEvent, seq_state: &mut KeySequenceState) -> KeyAc
 
         // Queue operations
         KeyCode::Char('S') => KeyAction::Skip,
+
+        // Model selection
+        KeyCode::Char('M') => KeyAction::ModelSelect,
 
         _ => KeyAction::Unknown,
     }
@@ -305,20 +312,44 @@ mod tests {
     fn test_vim_navigation() {
         let mut seq = KeySequenceState::new();
 
-        assert_eq!(map_browse_key(&make_key(KeyCode::Char('j')), &mut seq), KeyAction::Down);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Char('k')), &mut seq), KeyAction::Up);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Char('h')), &mut seq), KeyAction::Left);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Char('l')), &mut seq), KeyAction::Right);
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('j')), &mut seq),
+            KeyAction::Down
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('k')), &mut seq),
+            KeyAction::Up
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('h')), &mut seq),
+            KeyAction::Left
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('l')), &mut seq),
+            KeyAction::Right
+        );
     }
 
     #[test]
     fn test_arrow_keys() {
         let mut seq = KeySequenceState::new();
 
-        assert_eq!(map_browse_key(&make_key(KeyCode::Down), &mut seq), KeyAction::Down);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Up), &mut seq), KeyAction::Up);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Left), &mut seq), KeyAction::Left);
-        assert_eq!(map_browse_key(&make_key(KeyCode::Right), &mut seq), KeyAction::Right);
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Down), &mut seq),
+            KeyAction::Down
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Up), &mut seq),
+            KeyAction::Up
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Left), &mut seq),
+            KeyAction::Left
+        );
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Right), &mut seq),
+            KeyAction::Right
+        );
     }
 
     #[test]
@@ -353,22 +384,40 @@ mod tests {
     #[test]
     fn test_jump_to_last() {
         let mut seq = KeySequenceState::new();
-        assert_eq!(map_browse_key(&make_key(KeyCode::Char('G')), &mut seq), KeyAction::Last);
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('G')), &mut seq),
+            KeyAction::Last
+        );
     }
 
     #[test]
     fn test_ctrl_keys() {
         let mut seq = KeySequenceState::new();
 
-        assert_eq!(map_browse_key(&make_ctrl_key('c'), &mut seq), KeyAction::Quit);
-        assert_eq!(map_browse_key(&make_ctrl_key('u'), &mut seq), KeyAction::PageUp);
-        assert_eq!(map_browse_key(&make_ctrl_key('d'), &mut seq), KeyAction::PageDown);
+        assert_eq!(
+            map_browse_key(&make_ctrl_key('c'), &mut seq),
+            KeyAction::Quit
+        );
+        assert_eq!(
+            map_browse_key(&make_ctrl_key('u'), &mut seq),
+            KeyAction::PageUp
+        );
+        assert_eq!(
+            map_browse_key(&make_ctrl_key('d'), &mut seq),
+            KeyAction::PageDown
+        );
     }
 
     #[test]
     fn test_search_mode_keys() {
-        assert_eq!(map_search_key(&make_key(KeyCode::Char('a'))), KeyAction::Char('a'));
-        assert_eq!(map_search_key(&make_key(KeyCode::Backspace)), KeyAction::Backspace);
+        assert_eq!(
+            map_search_key(&make_key(KeyCode::Char('a'))),
+            KeyAction::Char('a')
+        );
+        assert_eq!(
+            map_search_key(&make_key(KeyCode::Backspace)),
+            KeyAction::Backspace
+        );
         assert_eq!(map_search_key(&make_key(KeyCode::Esc)), KeyAction::Escape);
         assert_eq!(map_search_key(&make_key(KeyCode::Enter)), KeyAction::Enter);
     }
@@ -376,7 +425,10 @@ mod tests {
     #[test]
     fn test_help_mode_keys() {
         // Any key should close help
-        assert_eq!(map_help_key(&make_key(KeyCode::Char('x'))), KeyAction::Escape);
+        assert_eq!(
+            map_help_key(&make_key(KeyCode::Char('x'))),
+            KeyAction::Escape
+        );
         assert_eq!(map_help_key(&make_key(KeyCode::Enter)), KeyAction::Escape);
         assert_eq!(map_help_key(&make_key(KeyCode::Esc)), KeyAction::Escape);
 
@@ -386,9 +438,18 @@ mod tests {
 
     #[test]
     fn test_confirm_mode_keys() {
-        assert_eq!(map_confirm_key(&make_key(KeyCode::Char('y'))), KeyAction::Accept);
-        assert_eq!(map_confirm_key(&make_key(KeyCode::Char('n'))), KeyAction::Reject);
-        assert_eq!(map_confirm_key(&make_key(KeyCode::Enter)), KeyAction::Accept);
+        assert_eq!(
+            map_confirm_key(&make_key(KeyCode::Char('y'))),
+            KeyAction::Accept
+        );
+        assert_eq!(
+            map_confirm_key(&make_key(KeyCode::Char('n'))),
+            KeyAction::Reject
+        );
+        assert_eq!(
+            map_confirm_key(&make_key(KeyCode::Enter)),
+            KeyAction::Accept
+        );
         assert_eq!(map_confirm_key(&make_key(KeyCode::Esc)), KeyAction::Reject);
     }
 }

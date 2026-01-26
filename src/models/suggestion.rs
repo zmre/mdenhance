@@ -105,9 +105,7 @@ impl Suggestion {
 
 impl PartialEq for Suggestion {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.field == other.field
-            && self.status == other.status
+        self.id == other.id && self.field == other.field && self.status == other.status
     }
 }
 
@@ -233,9 +231,9 @@ impl SuggestionStatus {
     pub fn unicode_symbol(&self) -> &'static str {
         match self {
             Self::Pending => " ",
-            Self::Accepted => "\u{2713}",  // checkmark
-            Self::Rejected => "\u{2717}",  // x mark
-            Self::Edited => "\u{270E}",    // pencil
+            Self::Accepted => "\u{2713}", // checkmark
+            Self::Rejected => "\u{2717}", // x mark
+            Self::Edited => "\u{270E}",   // pencil
         }
     }
 }

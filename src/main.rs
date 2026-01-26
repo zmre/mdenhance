@@ -10,6 +10,7 @@ mod app;
 mod config;
 mod error;
 mod input;
+mod logging;
 mod models;
 mod services;
 mod ui;
@@ -17,6 +18,7 @@ mod ui;
 use app::App;
 use config::Config;
 use error::Result;
+use services::ModelRegistry;
 
 /// TUI markdown analyzer and organizer.
 ///
@@ -32,9 +34,12 @@ pub struct Args {
     #[arg(default_value = ".")]
     pub path: PathBuf,
 
-    /// Model to use for LLM inference (HuggingFace ID or local path).
-    #[arg(short, long, default_value = "THUDM/glm-4-9b-chat")]
-    pub model: String,
+    /// Model to use for LLM inference (model ID or display name).
+    ///
+    /// Accepts either a model ID (e.g., "qwen2.5-3b", "phi-3.5-mini")
+    /// or a display name (e.g., "Qwen 2.5 3B"). This overrides the saved preference.
+    #[arg(short, long)]
+    pub model: Option<String>,
 
     /// Quantization level for model loading.
     #[arg(short, long, default_value = "q4k")]
@@ -63,6 +68,14 @@ pub struct Args {
     /// Path to custom config file.
     #[arg(long)]
     pub config: Option<PathBuf>,
+
+    /// List available models and exit.
+    #[arg(long)]
+    pub list_models: bool,
+
+    /// Enable verbose debug logging (shows LLM prompts and responses).
+    #[arg(short, long)]
+    pub verbose: bool,
 }
 
 #[tokio::main]
@@ -70,11 +83,21 @@ async fn main() -> color_eyre::Result<()> {
     // Install color-eyre error handler for nice panic messages
     color_eyre::install()?;
 
-    // Install panic hook BEFORE initializing terminal to ensure cleanup
-    install_panic_hook();
-
     // Parse CLI arguments
     let args = Args::parse();
+
+    // Handle --list-models flag
+    if args.list_models {
+        print_available_models();
+        return Ok(());
+    }
+
+    // Initialize logging (file-based in verbose mode to avoid TUI corruption)
+    // Keep the guard alive for the duration of the program
+    let _log_guard = logging::init(args.verbose);
+
+    // Install panic hook BEFORE initializing terminal to ensure cleanup
+    install_panic_hook();
 
     // Load and merge configuration
     let mut config = if let Some(ref config_path) = args.config {
@@ -83,6 +106,22 @@ async fn main() -> color_eyre::Result<()> {
         Config::load()?
     };
     config.merge_with_args(&args);
+
+    // Resolve CLI model argument (if provided)
+    // Resolution order: CLI arg > config file > default
+    if let Some(ref cli_model) = args.model {
+        match resolve_model(cli_model) {
+            Ok(model_id) => {
+                config.selected_model = model_id;
+            }
+            Err(err_msg) => {
+                eprintln!("{}", err_msg);
+                eprintln!();
+                print_available_models();
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Resolve the root path
     let root_path = resolve_path(&args.path)?;
@@ -105,6 +144,56 @@ async fn main() -> color_eyre::Result<()> {
     ratatui::restore();
 
     result.map_err(Into::into)
+}
+
+/// Print the list of available models to stdout.
+fn print_available_models() {
+    let registry = ModelRegistry::default();
+    let models = registry.all();
+
+    println!("Available models:");
+    println!();
+
+    for model in models {
+        let default_marker = if model.is_default { " (default)" } else { "" };
+        let auth_marker = if model.requires_auth { " [auth]" } else { "" };
+
+        println!(
+            "  {} ({}){}{}",
+            model.display_name, model.parameters, default_marker, auth_marker
+        );
+        println!("    ID: {}", model.id);
+        println!("    {}", model.description);
+        println!(
+            "    RAM: {}GB min | VRAM: {}GB min",
+            model.min_ram_gb, model.min_vram_gb
+        );
+        println!();
+    }
+
+    println!("Usage: mdenhance --model \"Qwen 2.5 3B\" /path");
+    println!("   or: mdenhance --model qwen2.5-3b /path");
+}
+
+/// Resolve a model string to a model ID.
+///
+/// Tries ID first, then display name lookup.
+/// Returns Ok(model_id) on success, or Err(error_message) if not found.
+fn resolve_model(model_str: &str) -> std::result::Result<String, String> {
+    let registry = ModelRegistry::default();
+
+    // First, try to find by ID
+    if registry.find(model_str).is_some() {
+        return Ok(model_str.to_string());
+    }
+
+    // Then, try to find by display name
+    if let Some(model) = registry.find_by_name(model_str) {
+        return Ok(model.id.clone());
+    }
+
+    // Not found - return error
+    Err(format!("Error: Unknown model '{}'", model_str))
 }
 
 /// Install a panic hook that restores the terminal before displaying panic info.
@@ -142,12 +231,13 @@ mod tests {
     fn test_args_default_values() {
         let args = Args::parse_from(["mdenhance"]);
         assert_eq!(args.path, PathBuf::from("."));
-        assert_eq!(args.model, "THUDM/glm-4-9b-chat");
+        assert!(args.model.is_none()); // Model now defaults to None (uses config)
         assert_eq!(args.quantization, "q4k");
         assert_eq!(args.device, "auto");
         assert!(!args.show_hidden);
         assert_eq!(args.timeout, 120);
         assert!(!args.no_unicode);
+        assert!(!args.list_models);
     }
 
     #[test]
@@ -173,11 +263,38 @@ mod tests {
             "--no-unicode",
         ]);
         assert_eq!(args.path, PathBuf::from("/path"));
-        assert_eq!(args.model, "custom-model");
+        assert_eq!(args.model, Some("custom-model".to_string()));
         assert_eq!(args.quantization, "q8");
         assert_eq!(args.device, "cuda");
         assert!(args.show_hidden);
         assert_eq!(args.timeout, 60);
         assert!(args.no_unicode);
+    }
+
+    #[test]
+    fn test_args_list_models() {
+        let args = Args::parse_from(["mdenhance", "--list-models"]);
+        assert!(args.list_models);
+    }
+
+    #[test]
+    fn test_resolve_model_by_id() {
+        let result = resolve_model("qwen2.5-3b");
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), "qwen2.5-3b");
+    }
+
+    #[test]
+    fn test_resolve_model_by_name() {
+        let result = resolve_model("Qwen 2.5 3B");
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), "qwen2.5-3b");
+    }
+
+    #[test]
+    fn test_resolve_model_invalid() {
+        let result = resolve_model("nonexistent-model");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Unknown model"));
     }
 }

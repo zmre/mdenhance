@@ -6,26 +6,31 @@
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::input::{
-    map_browse_key, map_confirm_key, map_edit_key, map_help_key, map_search_key, KeyAction,
-    KeySequenceState,
+    KeyAction, KeySequenceState, map_browse_key, map_confirm_key, map_edit_key, map_help_key,
+    map_search_key,
 };
-use crate::models::{AnalysisQueue, LocationSuggestion, MarkdownFile, SuggestionId, SuggestionValue};
+use crate::models::{
+    AnalysisQueue, ComputeDevice, LocationSuggestion, MarkdownFile, ModelLoadingState,
+    SuggestionId, SuggestionValue, detect_compute_device,
+};
+use crate::services::ModelRegistry;
 use crate::services::{
-    apply_suggestions, combine_document, extract_references, parse_document, scan_assets,
-    AssetUsageMap, FileMover, FileScanner, LlmService,
+    AssetUsageMap, FileMover, FileScanner, LlmConfig, LlmService, Quantization, apply_suggestions,
+    combine_document, extract_references, parse_document, scan_assets,
 };
 use crate::ui::{
-    create_main_layout, render_help_overlay, render_inline_editor, render_preview, EditorState,
-    FileTree, HelpOverlay, MessageType, PreviewState, StatusBar, SuggestionsPanel,
+    EditorState, FileTree, HelpOverlay, MessageType, ModelSelectorState, PreviewState, StatusBar,
+    SuggestionsPanel, create_main_layout, render_help_overlay, render_inline_editor,
+    render_model_selector, render_preview,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures::{FutureExt, StreamExt};
 use ratatui::{
+    DefaultTerminal, Frame,
     layout::Rect,
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
-    DefaultTerminal, Frame,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -88,11 +93,34 @@ pub struct AppState {
 
     /// Editor state for editing suggestions.
     pub editor: Option<EditorState>,
+
+    /// Model selection overlay state.
+    pub model_selector: Option<ModelSelectorState>,
+
+    /// Current model loading state.
+    pub model_loading: ModelLoadingState,
+
+    /// Current compute device (CPU/GPU).
+    pub compute_device: ComputeDevice,
+
+    /// Model registry for available models.
+    pub model_registry: ModelRegistry,
+
+    /// Currently selected model ID.
+    pub selected_model_id: String,
 }
 
 impl AppState {
-    /// Create a new application state.
+    /// Create a new application state with default model.
+    ///
+    /// This constructor is primarily used for testing. Production code
+    /// should use `with_config_model` to load the user's saved model preference.
+    #[allow(dead_code)]
     pub fn new(root_dir: PathBuf) -> Self {
+        let model_registry = ModelRegistry::default();
+        let default_model_id = model_registry.default_model_id().to_string();
+        let compute_device = detect_compute_device();
+
         Self {
             root_dir,
             file_tree: None,
@@ -113,6 +141,104 @@ impl AppState {
             analyzing: false,
             analysis_error: None,
             editor: None,
+            model_selector: None,
+            model_loading: ModelLoadingState::Idle,
+            compute_device,
+            selected_model_id: default_model_id,
+            model_registry,
+        }
+    }
+
+    /// Create a new application state with a specific model from config.
+    ///
+    /// Validates the model ID against the registry, falling back to default
+    /// if the saved model is invalid or unknown.
+    pub fn with_config_model(root_dir: PathBuf, selected_model: &str) -> (Self, Option<String>) {
+        let model_registry = ModelRegistry::default();
+        let compute_device = detect_compute_device();
+
+        // Validate the model ID from config
+        let (selected_model_id, warning) = if model_registry.find(selected_model).is_some() {
+            // Valid model ID found
+            (selected_model.to_string(), None)
+        } else if let Some(model) = model_registry.find_by_name(selected_model) {
+            // Found by display name, use the ID
+            (model.id.clone(), None)
+        } else {
+            // Invalid model, fallback to default with warning
+            let default_id = model_registry.default_model_id().to_string();
+            let warning = format!(
+                "Unknown model '{}' in config, using default: {}",
+                selected_model,
+                model_registry.default_model().display_name
+            );
+            (default_id, Some(warning))
+        };
+
+        let state = Self {
+            root_dir,
+            file_tree: None,
+            files: Vec::new(),
+            selected_index: 0,
+            current_file: None,
+            current_file_content: None,
+            queue: AnalysisQueue::new(),
+            asset_usage: AssetUsageMap::new(),
+            mode: AppMode::Browse,
+            search: SearchState::default(),
+            preview: PreviewState::new(),
+            status: StatusBar::new(),
+            help: HelpOverlay::new(),
+            suggestions_panel: SuggestionsPanel::new(),
+            dirty: false,
+            key_seq: KeySequenceState::new(),
+            analyzing: false,
+            analysis_error: None,
+            editor: None,
+            model_selector: None,
+            model_loading: ModelLoadingState::Idle,
+            compute_device,
+            selected_model_id,
+            model_registry,
+        };
+
+        (state, warning)
+    }
+
+    /// Show the model selection overlay.
+    pub fn show_model_selector(&mut self) {
+        let selector = ModelSelectorState::new(&self.model_registry, &self.selected_model_id);
+        self.model_selector = Some(selector);
+        if let Some(ref mut selector) = self.model_selector {
+            selector.show();
+        }
+    }
+
+    /// Hide the model selection overlay.
+    pub fn hide_model_selector(&mut self) {
+        if let Some(ref mut selector) = self.model_selector {
+            selector.hide();
+        }
+    }
+
+    /// Check if model selector is visible.
+    pub fn is_model_selector_visible(&self) -> bool {
+        self.model_selector
+            .as_ref()
+            .map(|s| s.visible)
+            .unwrap_or(false)
+    }
+
+    /// Confirm model selection and return the selected model ID.
+    pub fn confirm_model_selection(&mut self) -> Option<String> {
+        if let Some(ref mut selector) = self.model_selector {
+            let model_id = selector.selected_model().id.clone();
+            selector.set_active_model(&model_id);
+            self.selected_model_id = model_id.clone();
+            selector.hide();
+            Some(model_id)
+        } else {
+            None
         }
     }
 
@@ -134,7 +260,8 @@ impl AppState {
     /// Refresh the file list.
     pub fn refresh_files(&mut self) -> Result<()> {
         self.load_files()?;
-        self.status.set_message("Files refreshed", MessageType::Success);
+        self.status
+            .set_message("Files refreshed", MessageType::Success);
         Ok(())
     }
 
@@ -224,7 +351,8 @@ impl AppState {
         let (frontmatter, body, had_frontmatter) = parse_document(&content)?;
 
         // Create MarkdownFile
-        let mut md_file = MarkdownFile::new(path.clone(), frontmatter, body.clone(), had_frontmatter);
+        let mut md_file =
+            MarkdownFile::new(path.clone(), frontmatter, body.clone(), had_frontmatter);
 
         // Extract references
         let references = extract_references(&content);
@@ -252,7 +380,8 @@ impl AppState {
     pub fn apply_search_filter(&mut self) {
         if let Some(ref mut tree) = self.file_tree {
             tree.filter(&self.search.query);
-            self.status.set_counts(tree.total_files(), tree.visible_files());
+            self.status
+                .set_counts(tree.total_files(), tree.visible_files());
         }
     }
 
@@ -261,7 +390,8 @@ impl AppState {
     pub fn clear_search_filter(&mut self) {
         if let Some(ref mut tree) = self.file_tree {
             tree.clear_filter();
-            self.status.set_counts(tree.total_files(), tree.visible_files());
+            self.status
+                .set_counts(tree.total_files(), tree.visible_files());
         }
         self.search.clear();
     }
@@ -359,7 +489,6 @@ impl AppState {
     }
 }
 
-
 /// State for file search/filter.
 #[derive(Debug, Default)]
 pub struct SearchState {
@@ -435,9 +564,10 @@ impl SearchState {
 }
 
 /// Application mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum AppMode {
     /// Browsing file tree.
+    #[default]
     Browse,
     /// Viewing/editing suggestions.
     Review,
@@ -453,12 +583,6 @@ pub enum AppMode {
     Queue,
     /// Queue summary display.
     QueueSummary,
-}
-
-impl Default for AppMode {
-    fn default() -> Self {
-        Self::Browse
-    }
 }
 
 /// Confirmation action type.
@@ -480,7 +604,6 @@ pub struct App {
     /// Application state.
     state: AppState,
     /// Application configuration.
-    #[allow(dead_code)]
     config: Config,
     /// Is the application running?
     running: bool,
@@ -499,11 +622,20 @@ pub struct App {
 impl App {
     /// Create a new application instance.
     pub fn new(root_dir: PathBuf, config: Config) -> Self {
-        // Use mock LLM service for now (real LLM can be enabled later)
-        let llm_service = LlmService::mock();
+        // Create LLM service with proper configuration
+        let llm_config = LlmConfig {
+            model_id: config.selected_model.clone(),
+            quantization: Quantization::from_str(&config.quantization),
+            verbose: config.verbose,
+            ..Default::default()
+        };
+        let llm_service = LlmService::new(llm_config);
 
-        Self {
-            state: AppState::new(root_dir),
+        // Create app state with configured model, handling invalid model gracefully
+        let (state, model_warning) = AppState::with_config_model(root_dir, &config.selected_model);
+
+        let mut app = Self {
+            state,
             config,
             running: false,
             event_stream: EventStream::new(),
@@ -511,7 +643,14 @@ impl App {
             file_mover: None,
             pending_location: None,
             pending_editor: None,
+        };
+
+        // Set warning message if saved model was invalid
+        if let Some(warning) = model_warning {
+            app.state.status.set_message(&warning, MessageType::Warning);
         }
+
+        app
     }
 
     /// Run the application's main loop.
@@ -530,6 +669,40 @@ impl App {
             Err(e) => {
                 self.state.status.set_message(
                     &format!("Warning: Asset scan failed: {}", e),
+                    MessageType::Warning,
+                );
+            }
+        }
+
+        // Set initial compute device and model display
+        self.state
+            .status
+            .set_compute_device(Some(&self.state.compute_device.status_display()));
+        if let Some(model) = self
+            .state
+            .model_registry
+            .find(&self.state.selected_model_id)
+        {
+            self.state
+                .status
+                .set_current_model(Some(&model.display_name));
+        }
+
+        // Initialize the LLM model (load weights)
+        self.state
+            .status
+            .set_message("Loading LLM model...", MessageType::Info);
+        terminal.draw(|frame| self.draw(frame))?;
+
+        match self.llm_service.initialize().await {
+            Ok(()) => {
+                self.state
+                    .status
+                    .set_message("Model loaded successfully", MessageType::Success);
+            }
+            Err(e) => {
+                self.state.status.set_message(
+                    &format!("Model load failed: {}. Analysis will use mock mode.", e),
                     MessageType::Warning,
                 );
             }
@@ -589,10 +762,17 @@ impl App {
         }
 
         // Draw editor overlay if in edit mode
-        if matches!(self.state.mode, AppMode::Edit { .. }) {
-            if let Some(ref editor) = self.state.editor {
-                render_inline_editor(frame, area, editor);
-            }
+        if matches!(self.state.mode, AppMode::Edit { .. })
+            && let Some(ref editor) = self.state.editor
+        {
+            render_inline_editor(frame, area, editor);
+        }
+
+        // Draw model selector overlay if visible
+        if let Some(ref selector) = self.state.model_selector
+            && selector.visible
+        {
+            render_model_selector(frame, selector, &self.state.model_loading, area);
         }
     }
 
@@ -600,7 +780,10 @@ impl App {
     fn draw_file_tree(&mut self, frame: &mut Frame, area: Rect) {
         let title = format!(
             "Files ({})",
-            self.state.file_tree.as_ref().map_or(0, |t| t.visible_files())
+            self.state
+                .file_tree
+                .as_ref()
+                .map_or(0, |t| t.visible_files())
         );
 
         let is_focused = matches!(self.state.mode, AppMode::Browse | AppMode::Search);
@@ -799,14 +982,21 @@ impl App {
 
                 if !suggestion.affected_references.is_empty() {
                     content.push(Line::from(Span::styled(
-                        format!("References to update: {}", suggestion.affected_references.len()),
+                        format!(
+                            "References to update: {}",
+                            suggestion.affected_references.len()
+                        ),
                         Style::default().fg(Color::Yellow),
                     )));
                     for (i, affected) in suggestion.affected_references.iter().take(3).enumerate() {
                         content.push(Line::from(format!(
                             "  {}. {} -> {}",
                             i + 1,
-                            affected.source_file.file_name().unwrap_or_default().to_string_lossy(),
+                            affected
+                                .source_file
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy(),
                             affected.updated_link
                         )));
                     }
@@ -840,9 +1030,17 @@ impl App {
                 }
 
                 content.push(Line::from(vec![
-                    Span::styled("[y]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        "[y]",
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw(" Confirm   "),
-                    Span::styled("[n]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        "[n]",
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw(" Cancel"),
                 ]));
 
@@ -884,9 +1082,17 @@ impl App {
                     Line::from(format!("Remaining: {}", remaining)),
                     Line::from(""),
                     Line::from(vec![
-                        Span::styled("[y]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            "[y]",
+                            Style::default()
+                                .fg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(" Cancel queue   "),
-                        Span::styled("[n]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            "[n]",
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(" Continue"),
                     ]),
                 ];
@@ -896,9 +1102,7 @@ impl App {
                     .title(" Cancel Queue ")
                     .border_style(Style::default().fg(Color::Yellow));
 
-                let paragraph = Paragraph::new(content)
-                    .block(block)
-                    .centered();
+                let paragraph = Paragraph::new(content).block(block).centered();
 
                 frame.render_widget(paragraph, dialog_area);
             }
@@ -924,9 +1128,17 @@ impl App {
                     Line::from(message),
                     Line::from(""),
                     Line::from(vec![
-                        Span::styled("[y]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            "[y]",
+                            Style::default()
+                                .fg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(" Yes   "),
-                        Span::styled("[n]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            "[n]",
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(" No"),
                     ]),
                 ];
@@ -936,9 +1148,7 @@ impl App {
                     .title(" Confirm ")
                     .border_style(Style::default().fg(Color::Yellow));
 
-                let paragraph = Paragraph::new(content)
-                    .block(block)
-                    .centered();
+                let paragraph = Paragraph::new(content).block(block).centered();
 
                 frame.render_widget(paragraph, dialog_area);
             }
@@ -959,9 +1169,12 @@ impl App {
         let query = &self.state.search.query;
         let cursor = self.state.search.cursor;
 
-        let mut spans = vec![
-            Span::styled("/", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        ];
+        let mut spans = vec![Span::styled(
+            "/",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )];
 
         // Text before cursor
         if cursor > 0 {
@@ -969,7 +1182,11 @@ impl App {
         }
 
         // Cursor
-        let cursor_char = query.chars().nth(cursor).map(|c| c.to_string()).unwrap_or_else(|| " ".to_string());
+        let cursor_char = query
+            .chars()
+            .nth(cursor)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| " ".to_string());
         spans.push(Span::styled(
             cursor_char.clone(),
             Style::default().bg(Color::White).fg(Color::Black),
@@ -982,8 +1199,7 @@ impl App {
         }
 
         let line = Line::from(spans);
-        let paragraph = Paragraph::new(line)
-            .style(Style::default().bg(Color::DarkGray));
+        let paragraph = Paragraph::new(line).style(Style::default().bg(Color::DarkGray));
 
         frame.render_widget(paragraph, input_area);
     }
@@ -1010,6 +1226,12 @@ impl App {
         // Global Ctrl+C handling
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.handle_quit()?;
+            return Ok(());
+        }
+
+        // Handle model selector if visible (takes priority)
+        if self.state.is_model_selector_visible() {
+            self.handle_model_selector_key(key).await;
             return Ok(());
         }
 
@@ -1198,12 +1420,18 @@ impl App {
                     self.state.suggestions_panel.clear();
                     self.state.dirty = false;
                     self.state.mode = AppMode::Browse;
-                    self.state.status.set_message("File skipped", MessageType::Info);
+                    self.state
+                        .status
+                        .set_message("File skipped", MessageType::Info);
                 }
             }
             KeyAction::OpenEditor => {
                 // v key - open current file in external editor
                 self.request_external_editor();
+            }
+            KeyAction::ModelSelect => {
+                // M key - open model selection overlay
+                self.state.show_model_selector();
             }
             KeyAction::Unknown => {
                 // Ignore unknown keys
@@ -1214,6 +1442,65 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Handle key events when model selector overlay is visible.
+    async fn handle_model_selector_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(ref mut selector) = self.state.model_selector {
+                    selector.select_next();
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(ref mut selector) = self.state.model_selector {
+                    selector.select_previous();
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(model_id) = self.state.confirm_model_selection() {
+                    // Update status with selected model
+                    if let Some(model) = self.state.model_registry.find(&model_id) {
+                        self.state
+                            .status
+                            .set_current_model(Some(&model.display_name));
+                        self.state.status.set_message(
+                            &format!("Model selected: {}", model.display_name),
+                            MessageType::Success,
+                        );
+                    }
+
+                    // Switch the LLM service to the new model
+                    match self.llm_service.switch_model(&model_id).await {
+                        Ok(()) => {
+                            // Update loading state in UI
+                            self.state.model_loading = self.llm_service.loading_state().clone();
+                        }
+                        Err(e) => {
+                            self.state.model_loading = self.llm_service.loading_state().clone();
+                            self.state.status.set_message(
+                                &format!("Failed to switch model: {}", e),
+                                MessageType::Error,
+                            );
+                        }
+                    }
+
+                    // Save model preference to config file
+                    if let Err(e) = self.config.set_selected_model(&model_id) {
+                        self.state.status.set_message(
+                            &format!("Warning: Could not save model preference: {}", e),
+                            MessageType::Warning,
+                        );
+                    }
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('M') => {
+                self.state.hide_model_selector();
+            }
+            _ => {
+                // Ignore other keys when model selector is open
+            }
+        }
     }
 
     /// Handle file selection (Enter on a file).
@@ -1256,16 +1543,14 @@ impl App {
                     self.state.mode = AppMode::Review;
                     self.state.suggestions_panel.set_focused(true);
                     self.state.status.set_message(
-                        &format!(
-                            "{} suggestions found",
-                            self.state.suggestions_panel.len()
-                        ),
+                        &format!("{} suggestions found", self.state.suggestions_panel.len()),
                         MessageType::Info,
                     );
                 } else {
-                    self.state
-                        .status
-                        .set_message("No suggestions - metadata looks good!", MessageType::Success);
+                    self.state.status.set_message(
+                        "No suggestions - metadata looks good!",
+                        MessageType::Success,
+                    );
                 }
             }
             Err(e) => {
@@ -1382,9 +1667,7 @@ impl App {
         ratatui::restore();
 
         // Run the editor
-        let status = std::process::Command::new(&editor)
-            .arg(file_path)
-            .status();
+        let status = std::process::Command::new(&editor).arg(file_path).status();
 
         // Reinitialize the terminal
         *terminal = ratatui::init();
@@ -1393,7 +1676,9 @@ impl App {
             Ok(exit_status) => {
                 if exit_status.success() {
                     // Reload the file if it was already loaded
-                    if self.state.current_file.as_ref().map(|f| &f.path) == Some(&file_path.to_path_buf()) {
+                    if self.state.current_file.as_ref().map(|f| &f.path)
+                        == Some(&file_path.to_path_buf())
+                    {
                         self.state.open_selected_file()?;
                         self.state
                             .status
@@ -1476,7 +1761,9 @@ impl App {
 
         // Check for conflicts
         if let Some(conflict) = mover.check_conflicts(&location.suggested_path) {
-            self.state.status.set_message(&conflict, MessageType::Warning);
+            self.state
+                .status
+                .set_message(&conflict, MessageType::Warning);
             return Ok(());
         }
 
@@ -1542,10 +1829,9 @@ impl App {
                     .current_file
                     .as_ref()
                     .is_some_and(|f| f.path == suggestion.current_path)
+                    && let Some(file) = &mut self.state.current_file
                 {
-                    if let Some(file) = &mut self.state.current_file {
-                        file.path = result.new_path.clone();
-                    }
+                    file.path = result.new_path.clone();
                 }
 
                 // Refresh the file tree
@@ -1554,7 +1840,10 @@ impl App {
                 // Build success message
                 let mut msg = format!("Moved to {}", result.new_path.display());
                 if result.references_updated > 0 {
-                    msg.push_str(&format!(", updated {} references", result.references_updated));
+                    msg.push_str(&format!(
+                        ", updated {} references",
+                        result.references_updated
+                    ));
                 }
                 if result.assets_moved > 0 {
                     msg.push_str(&format!(", moved {} assets", result.assets_moved));
@@ -1562,9 +1851,7 @@ impl App {
 
                 // Show warnings if any
                 for warning in &result.warnings {
-                    self.state
-                        .status
-                        .set_message(warning, MessageType::Warning);
+                    self.state.status.set_message(warning, MessageType::Warning);
                 }
 
                 self.state.status.set_message(&msg, MessageType::Success);
@@ -1589,12 +1876,12 @@ impl App {
         let mut folders: BTreeSet<String> = BTreeSet::new();
 
         for file in &self.state.files {
-            if let Ok(relative) = file.strip_prefix(&self.state.root_dir) {
-                if let Some(parent) = relative.parent() {
-                    let parent_str = parent.to_string_lossy();
-                    if !parent_str.is_empty() {
-                        folders.insert(format!("{}/", parent_str));
-                    }
+            if let Ok(relative) = file.strip_prefix(&self.state.root_dir)
+                && let Some(parent) = relative.parent()
+            {
+                let parent_str = parent.to_string_lossy();
+                if !parent_str.is_empty() {
+                    folders.insert(format!("{}/", parent_str));
                 }
             }
         }
@@ -1673,7 +1960,10 @@ impl App {
         match key_action {
             KeyAction::Accept => {
                 // Perform the confirmed action
-                let is_special = matches!(action, ConfirmAction::MoveFile(_) | ConfirmAction::CancelQueue);
+                let is_special = matches!(
+                    action,
+                    ConfirmAction::MoveFile(_) | ConfirmAction::CancelQueue
+                );
                 match action {
                     ConfirmAction::Quit | ConfirmAction::DiscardChanges => {
                         self.running = false;
@@ -1929,7 +2219,8 @@ impl App {
         let (frontmatter, body, had_frontmatter) = parse_document(&content)?;
 
         // Create MarkdownFile
-        let mut md_file = MarkdownFile::new(path.clone(), frontmatter, body.clone(), had_frontmatter);
+        let mut md_file =
+            MarkdownFile::new(path.clone(), frontmatter, body.clone(), had_frontmatter);
 
         // Extract references
         let references = extract_references(&content);
@@ -2003,7 +2294,9 @@ impl App {
             KeyAction::Save => {
                 // Save and move to next file
                 let changes = self.save_queue_file()?;
-                self.state.queue.complete_current(QueueOutcome::saved(changes));
+                self.state
+                    .queue
+                    .complete_current(QueueOutcome::saved(changes));
                 self.load_next_queue_file().await?;
             }
             KeyAction::Skip => {
@@ -2269,5 +2562,41 @@ mod tests {
         let (pos, total) = state.queue_progress();
         assert_eq!(pos, 1); // Current file counts
         assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn test_with_config_model_valid_id() {
+        // Test with a valid model ID
+        let (state, warning) =
+            AppState::with_config_model(PathBuf::from("/test"), "llama-3.2-3b");
+        assert_eq!(state.selected_model_id, "llama-3.2-3b");
+        assert!(warning.is_none());
+    }
+
+    #[test]
+    fn test_with_config_model_valid_name() {
+        // Test with a valid display name
+        let (state, warning) = AppState::with_config_model(PathBuf::from("/test"), "Qwen 2.5 3B");
+        assert_eq!(state.selected_model_id, "qwen2.5-3b");
+        assert!(warning.is_none());
+    }
+
+    #[test]
+    fn test_with_config_model_invalid_fallback() {
+        // Test with an invalid model - should fallback to default
+        let (state, warning) =
+            AppState::with_config_model(PathBuf::from("/test"), "invalid-model-id");
+        // Should fallback to the default model (Qwen 2.5 3B)
+        assert_eq!(state.selected_model_id, "qwen2.5-3b");
+        assert!(warning.is_some());
+        assert!(warning.unwrap().contains("Unknown model"));
+    }
+
+    #[test]
+    fn test_with_config_model_empty_string() {
+        // Test with empty string - should fallback to default
+        let (state, warning) = AppState::with_config_model(PathBuf::from("/test"), "");
+        assert_eq!(state.selected_model_id, "qwen2.5-3b");
+        assert!(warning.is_some());
     }
 }

@@ -66,7 +66,10 @@ impl FileScanner {
 
         let walker = WalkDir::new(&self.root).follow_links(false);
 
-        for entry in walker.into_iter().filter_entry(move |e| show_hidden || !is_hidden(e)) {
+        for entry in walker
+            .into_iter()
+            .filter_entry(move |e| show_hidden || !is_hidden(e))
+        {
             match entry {
                 Ok(entry) => {
                     if self.is_markdown_file(&entry) {
@@ -112,9 +115,7 @@ impl FileScanner {
                         if entry.file_type().is_dir() {
                             dir_count += 1;
                             let _ = tx
-                                .send(ScanProgress::EnteringDirectory(
-                                    entry.path().to_path_buf(),
-                                ))
+                                .send(ScanProgress::EnteringDirectory(entry.path().to_path_buf()))
                                 .await;
                         } else if entry.file_type().is_file() {
                             let is_markdown = entry

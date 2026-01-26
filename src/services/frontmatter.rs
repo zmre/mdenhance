@@ -42,28 +42,25 @@ pub fn split_document(content: &str) -> (Option<&str>, &str, bool) {
 
         // Skip newline after closing delimiter
         let remaining = &after_first[body_start..];
-        let _body = if remaining.starts_with('\n') {
-            &remaining[1..]
-        } else if remaining.starts_with("\r\n") {
-            &remaining[2..]
-        } else {
-            remaining
-        };
+        let _body = remaining
+            .strip_prefix("\r\n")
+            .or_else(|| remaining.strip_prefix('\n'))
+            .unwrap_or(remaining);
 
         // Calculate offset in original content
         let prefix_len = content.len() - trimmed.len();
-        let total_frontmatter_len =
-            prefix_len + FRONTMATTER_DELIMITER.len() + yaml_start + end_pos + FRONTMATTER_DELIMITER.len();
+        let total_frontmatter_len = prefix_len
+            + FRONTMATTER_DELIMITER.len()
+            + yaml_start
+            + end_pos
+            + FRONTMATTER_DELIMITER.len();
 
         let body_in_original = if content.len() > total_frontmatter_len {
             let after_delim = &content[total_frontmatter_len..];
-            if after_delim.starts_with('\n') {
-                &after_delim[1..]
-            } else if after_delim.starts_with("\r\n") {
-                &after_delim[2..]
-            } else {
-                after_delim
-            }
+            after_delim
+                .strip_prefix("\r\n")
+                .or_else(|| after_delim.strip_prefix('\n'))
+                .unwrap_or(after_delim)
         } else {
             ""
         };
@@ -83,8 +80,8 @@ fn find_closing_delimiter(content: &str) -> Option<usize> {
         let absolute_pos = search_start + pos;
 
         // Delimiter must be at start of line
-        let at_start = absolute_pos == 0
-            || content.as_bytes().get(absolute_pos - 1) == Some(&b'\n');
+        let at_start =
+            absolute_pos == 0 || content.as_bytes().get(absolute_pos - 1) == Some(&b'\n');
 
         if at_start {
             return Some(absolute_pos);
@@ -138,7 +135,11 @@ fn parse_frontmatter_lenient(yaml: &str) -> Frontmatter {
         // Try to parse simple key: value pairs
         if let Some((key, value)) = line.split_once(':') {
             let key = key.trim().to_lowercase();
-            let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
+            let value = value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
 
             if value.is_empty() {
                 continue;
@@ -172,7 +173,11 @@ pub fn has_empty_body(body: &str) -> bool {
 /// Prepare a document for saving when it originally had no frontmatter.
 ///
 /// Creates the frontmatter section if there are any non-empty fields.
-pub fn prepare_document_for_save(frontmatter: &Frontmatter, body: &str, had_frontmatter: bool) -> Result<String> {
+pub fn prepare_document_for_save(
+    frontmatter: &Frontmatter,
+    body: &str,
+    had_frontmatter: bool,
+) -> Result<String> {
     if frontmatter.is_empty() && !had_frontmatter {
         // No frontmatter to add, return body as-is
         return Ok(body.to_string());
@@ -195,10 +200,7 @@ pub fn combine_document(frontmatter: &Frontmatter, body: &str) -> Result<String>
     let yaml = serialize_frontmatter(frontmatter)?;
     Ok(format!(
         "{}\n{}{}\n{}",
-        FRONTMATTER_DELIMITER,
-        yaml,
-        FRONTMATTER_DELIMITER,
-        body
+        FRONTMATTER_DELIMITER, yaml, FRONTMATTER_DELIMITER, body
     ))
 }
 
@@ -273,6 +275,7 @@ pub fn apply_suggestions(frontmatter: &mut Frontmatter, suggestions: &[Suggestio
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::models::SuggestionValue;
