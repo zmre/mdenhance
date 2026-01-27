@@ -29,6 +29,8 @@ pub enum KeyCategory {
     Files,
     /// Suggestions and review.
     Review,
+    /// List mode (item-level navigation).
+    ListMode,
     /// Mode changes.
     Modes,
     /// Application control.
@@ -42,6 +44,7 @@ impl KeyCategory {
             Self::Navigation => "Navigation",
             Self::Files => "Files",
             Self::Review => "Review",
+            Self::ListMode => "List Mode (Tags/People/Companies)",
             Self::Modes => "Modes",
             Self::Application => "Application",
         }
@@ -211,9 +214,55 @@ pub fn get_keybindings() -> Vec<KeyBinding> {
             category: KeyCategory::Review,
         },
         KeyBinding {
+            keys: "+",
+            description: "Add custom item",
+            category: KeyCategory::Review,
+        },
+        KeyBinding {
+            keys: "S",
+            description: "Skip current file",
+            category: KeyCategory::Review,
+        },
+        KeyBinding {
             keys: "B",
             description: "Start batch analysis",
             category: KeyCategory::Review,
+        },
+        // List Mode (T064)
+        KeyBinding {
+            keys: "Enter / l",
+            description: "Enter list mode",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "j / k",
+            description: "Navigate items in list",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "a / y",
+            description: "Accept current item",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "r / n / x",
+            description: "Reject current item",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "A",
+            description: "Accept all items in list",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "+",
+            description: "Add custom item to list",
+            category: KeyCategory::ListMode,
+        },
+        KeyBinding {
+            keys: "Tab / Esc",
+            description: "Exit list mode",
+            category: KeyCategory::ListMode,
         },
         // Modes
         KeyBinding {
@@ -235,6 +284,11 @@ pub fn get_keybindings() -> Vec<KeyBinding> {
         KeyBinding {
             keys: "s / Ctrl+s",
             description: "Save changes",
+            category: KeyCategory::Application,
+        },
+        KeyBinding {
+            keys: "M",
+            description: "Select AI model",
             category: KeyCategory::Application,
         },
         KeyBinding {
@@ -280,6 +334,7 @@ pub fn render_help_overlay(frame: &mut Frame, state: &HelpOverlay) {
         KeyCategory::Navigation,
         KeyCategory::Files,
         KeyCategory::Review,
+        KeyCategory::ListMode,
         KeyCategory::Modes,
         KeyCategory::Application,
     ];
@@ -389,6 +444,7 @@ mod tests {
             KeyCategory::Navigation,
             KeyCategory::Files,
             KeyCategory::Review,
+            KeyCategory::ListMode,
             KeyCategory::Modes,
             KeyCategory::Application,
         ];
@@ -407,7 +463,42 @@ mod tests {
         assert_eq!(KeyCategory::Navigation.name(), "Navigation");
         assert_eq!(KeyCategory::Files.name(), "Files");
         assert_eq!(KeyCategory::Review.name(), "Review");
+        assert_eq!(
+            KeyCategory::ListMode.name(),
+            "List Mode (Tags/People/Companies)"
+        );
         assert_eq!(KeyCategory::Modes.name(), "Modes");
         assert_eq!(KeyCategory::Application.name(), "Application");
+    }
+
+    #[test]
+    fn test_new_shortcuts_documented() {
+        let bindings = get_keybindings();
+
+        // T062: Verify save shortcut
+        assert!(
+            bindings.iter().any(|b| b.keys.contains("Ctrl+s")),
+            "Save shortcut should be documented"
+        );
+
+        // T063: Verify custom entry shortcut
+        assert!(
+            bindings.iter().any(|b| b.keys == "+"),
+            "Custom entry shortcut (+) should be documented"
+        );
+
+        // T064: Verify list mode shortcuts
+        assert!(
+            bindings.iter().any(|b| b.category == KeyCategory::ListMode),
+            "List mode shortcuts should be documented"
+        );
+
+        // Model selection
+        assert!(
+            bindings
+                .iter()
+                .any(|b| b.keys == "M" && b.description.contains("model")),
+            "Model selection shortcut should be documented"
+        );
     }
 }

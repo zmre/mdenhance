@@ -55,6 +55,9 @@ pub struct StatusBar {
 
     /// Current model display name.
     pub current_model: Option<String>,
+
+    /// Whether mock LLM mode is active.
+    pub is_mock_mode: bool,
 }
 
 /// Type of status message for styling.
@@ -89,6 +92,7 @@ impl Default for StatusBar {
             marked_count: 0,
             compute_device: None,
             current_model: None,
+            is_mock_mode: false,
         }
     }
 }
@@ -169,6 +173,11 @@ impl StatusBar {
         self.current_model = model.map(|s| s.to_string());
     }
 
+    /// Set mock mode indicator.
+    pub fn set_mock_mode(&mut self, is_mock: bool) {
+        self.is_mock_mode = is_mock;
+    }
+
     /// Render the status bar.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let spans = self.build_spans();
@@ -187,6 +196,18 @@ impl StatusBar {
         // Mode indicator with background color
         let mode_style = self.mode_style();
         spans.push(Span::styled(format!(" {} ", self.mode), mode_style));
+
+        // Mock mode indicator (highly visible warning)
+        if self.is_mock_mode {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(
+                " MOCK ",
+                Style::default()
+                    .bg(Color::Red)
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
 
         // Separator
         spans.push(Span::raw(" "));
@@ -428,5 +449,24 @@ mod tests {
         let spans = status.build_spans();
         let text: String = spans.iter().map(|s| s.content.to_string()).collect();
         assert!(text.contains("[5 marked]"));
+    }
+
+    #[test]
+    fn test_mock_mode_indicator() {
+        let mut status = StatusBar::new();
+        assert!(!status.is_mock_mode);
+
+        // Mock mode off - should not show indicator
+        let spans = status.build_spans();
+        let text: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(!text.contains("MOCK"));
+
+        // Mock mode on - should show indicator
+        status.set_mock_mode(true);
+        assert!(status.is_mock_mode);
+
+        let spans = status.build_spans();
+        let text: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(text.contains("MOCK"));
     }
 }

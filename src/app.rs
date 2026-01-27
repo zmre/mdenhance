@@ -7,20 +7,22 @@ use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::input::{
     KeyAction, KeySequenceState, map_browse_key, map_confirm_key, map_edit_key, map_help_key,
-    map_search_key,
+    map_list_mode_key, map_search_key,
 };
 use crate::models::{
-    AnalysisQueue, ComputeDevice, LocationSuggestion, MarkdownFile, ModelLoadingState,
-    SuggestionId, SuggestionValue, detect_compute_device,
+    AnalysisQueue, BackgroundMessage, ComputeDevice, ListSuggestion, LocationSuggestion,
+    MarkdownFile, ModelLoadingState, Suggestion, SuggestionField, SuggestionId, SuggestionValue,
+    TaskState, detect_compute_device,
 };
 use crate::services::ModelRegistry;
 use crate::services::{
-    AssetUsageMap, FileMover, FileScanner, LlmConfig, LlmService, Quantization, apply_suggestions,
-    combine_document, extract_references, parse_document, scan_assets,
+    AssetUsageMap, FileMover, FileScanner, LlmConfig, LlmService, Quantization,
+    apply_suggestions_merged, combine_document, extract_references, parse_document, scan_assets,
 };
 use crate::ui::{
-    EditorState, FileTree, HelpOverlay, MessageType, ModelSelectorState, PreviewState, StatusBar,
-    SuggestionsPanel, create_main_layout, render_help_overlay, render_inline_editor,
+    CustomEntryState, CustomEntryTarget, EditorState, FileTree, HelpOverlay, MessageType,
+    ModelSelectorState, PreviewRequest, PreviewState, StatusBar, SuggestionsPanel,
+    create_main_layout, render_custom_entry, render_help_overlay, render_inline_editor,
     render_model_selector, render_preview,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -34,6 +36,9 @@ use ratatui::{
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::{Mutex, mpsc};
 
 /// Top-level application state.
 pub struct AppState {
@@ -108,6 +113,19 @@ pub struct AppState {
 
     /// Currently selected model ID.
     pub selected_model_id: String,
+
+    /// Current background task state (model loading, file analysis).
+    pub background_task: TaskState,
+
+    /// Pending preview request (for debounced preview-on-focus).
+    pub preview_request: Option<PreviewRequest>,
+
+    /// List-type suggestions for selective item acceptance.
+    /// Contains tags, people, and companies with individual item navigation.
+    pub list_suggestions: Vec<ListSuggestion>,
+
+    /// Custom entry dialog state for adding custom tags/people/companies.
+    pub custom_entry: CustomEntryState,
 }
 
 impl AppState {
@@ -146,6 +164,10 @@ impl AppState {
             compute_device,
             selected_model_id: default_model_id,
             model_registry,
+            background_task: TaskState::default(),
+            preview_request: None,
+            list_suggestions: Vec::new(),
+            custom_entry: CustomEntryState::new(),
         }
     }
 
@@ -200,6 +222,10 @@ impl AppState {
             compute_device,
             selected_model_id,
             model_registry,
+            background_task: TaskState::default(),
+            preview_request: None,
+            list_suggestions: Vec::new(),
+            custom_entry: CustomEntryState::new(),
         };
 
         (state, warning)
@@ -600,6 +626,9 @@ pub enum ConfirmAction {
 }
 
 /// Main application struct.
+/// Channel buffer size for background messages.
+const BG_CHANNEL_SIZE: usize = 32;
+
 pub struct App {
     /// Application state.
     state: AppState,
@@ -609,14 +638,18 @@ pub struct App {
     running: bool,
     /// Event stream for crossterm events.
     event_stream: EventStream,
-    /// LLM service for analysis.
-    llm_service: LlmService,
+    /// LLM service for analysis (wrapped in Arc<Mutex> for background task access).
+    llm_service: Arc<Mutex<LlmService>>,
     /// File mover service for relocating files.
     file_mover: Option<FileMover>,
     /// Pending location suggestion (for confirmation).
     pending_location: Option<LocationSuggestion>,
     /// Pending editor request - file path to open.
     pending_editor: Option<PathBuf>,
+    /// Receiver for background task messages.
+    bg_rx: mpsc::Receiver<BackgroundMessage>,
+    /// Sender for background task messages (cloned into spawned tasks).
+    bg_tx: mpsc::Sender<BackgroundMessage>,
 }
 
 impl App {
@@ -629,10 +662,13 @@ impl App {
             verbose: config.verbose,
             ..Default::default()
         };
-        let llm_service = LlmService::new(llm_config);
+        let llm_service = Arc::new(Mutex::new(LlmService::new(llm_config)));
 
         // Create app state with configured model, handling invalid model gracefully
         let (state, model_warning) = AppState::with_config_model(root_dir, &config.selected_model);
+
+        // Create background task channel
+        let (bg_tx, bg_rx) = mpsc::channel(BG_CHANNEL_SIZE);
 
         let mut app = Self {
             state,
@@ -643,6 +679,8 @@ impl App {
             file_mover: None,
             pending_location: None,
             pending_editor: None,
+            bg_rx,
+            bg_tx,
         };
 
         // Set warning message if saved model was invalid
@@ -688,25 +726,14 @@ impl App {
                 .set_current_model(Some(&model.display_name));
         }
 
-        // Initialize the LLM model (load weights)
-        self.state
-            .status
-            .set_message("Loading LLM model...", MessageType::Info);
-        terminal.draw(|frame| self.draw(frame))?;
-
-        match self.llm_service.initialize().await {
-            Ok(()) => {
-                self.state
-                    .status
-                    .set_message("Model loaded successfully", MessageType::Success);
-            }
-            Err(e) => {
-                self.state.status.set_message(
-                    &format!("Model load failed: {}. Analysis will use mock mode.", e),
-                    MessageType::Warning,
-                );
-            }
+        // Check if mock mode is active and set indicator
+        {
+            let service = self.llm_service.lock().await;
+            self.state.status.set_mock_mode(service.is_mock());
         }
+
+        // Start model loading in background (non-blocking)
+        self.start_model_loading();
 
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
@@ -773,6 +800,11 @@ impl App {
             && selector.visible
         {
             render_model_selector(frame, selector, &self.state.model_loading, area);
+        }
+
+        // Draw custom entry dialog if visible (T055)
+        if self.state.custom_entry.is_visible() {
+            render_custom_entry(frame, area, &self.state.custom_entry);
         }
     }
 
@@ -1204,21 +1236,358 @@ impl App {
         frame.render_widget(paragraph, input_area);
     }
 
-    /// Handle crossterm events.
+    /// Handle crossterm events and background messages.
+    ///
+    /// Uses tokio::select! to poll both the terminal event stream and
+    /// background task channel, ensuring the UI remains responsive during
+    /// long-running operations like model loading or file analysis.
     async fn handle_events(&mut self) -> Result<()> {
-        let event = self.event_stream.next().fuse().await;
+        // Calculate preview debounce timeout if there's a pending request
+        let preview_timeout = if let Some(ref req) = self.state.preview_request {
+            let remaining = req.time_until_ready();
+            if remaining.is_zero() {
+                // Ready now - process immediately after select
+                std::time::Duration::from_millis(1)
+            } else {
+                remaining
+            }
+        } else {
+            // No request - use long timeout (essentially disabled)
+            std::time::Duration::from_secs(3600)
+        };
 
-        match event {
-            Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
-                self.handle_key_event(key).await?;
+        tokio::select! {
+            // Poll terminal events
+            event = self.event_stream.next().fuse() => {
+                match event {
+                    Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
+                        self.handle_key_event(key).await?;
+                    }
+                    Some(Ok(Event::Resize(_, _))) => {
+                        // Terminal resized, will redraw on next iteration
+                    }
+                    _ => {}
+                }
             }
-            Some(Ok(Event::Resize(_, _))) => {
-                // Terminal resized, will redraw on next iteration
+            // Poll background task messages
+            Some(msg) = self.bg_rx.recv() => {
+                self.handle_background_message(msg);
             }
-            _ => {}
+            // Preview debounce timer
+            _ = tokio::time::sleep(preview_timeout) => {
+                self.process_preview_request();
+            }
         }
 
         Ok(())
+    }
+
+    /// Process a pending preview request if it's ready.
+    fn process_preview_request(&mut self) {
+        // Skip if preview pane is hidden (T037)
+        if !self.state.preview.visible {
+            self.state.preview_request = None;
+            return;
+        }
+
+        // Check if the request is ready (debounce elapsed)
+        let should_load = self
+            .state
+            .preview_request
+            .as_ref()
+            .map(|r| r.is_ready())
+            .unwrap_or(false);
+
+        if should_load && let Some(request) = self.state.preview_request.take() {
+            // Load the preview content
+            match std::fs::read_to_string(&request.path) {
+                Ok(content) => {
+                    self.state.current_file_content = Some(content);
+                    self.state.preview.reset();
+                }
+                Err(e) => {
+                    self.state.status.set_message(
+                        &format!("Failed to load preview: {}", e),
+                        MessageType::Error,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Request a preview for a file path (with debouncing).
+    ///
+    /// This cancels any existing preview request (T038) and creates a new one.
+    fn request_preview(&mut self, path: PathBuf) {
+        // Cancel any existing request by replacing it (T038)
+        self.state.preview_request = Some(PreviewRequest::new(path));
+    }
+
+    /// Check if focus changed in the file tree and request preview if so.
+    ///
+    /// This is called after navigation actions (j/k/h/l/gg/G) to trigger
+    /// preview-on-focus behavior.
+    fn check_focus_change_preview(&mut self) {
+        if let Some(ref mut tree) = self.state.file_tree
+            && let Some(path) = tree.take_focus_change()
+        {
+            self.request_preview(path);
+        }
+    }
+
+    /// Handle a message from a background task.
+    fn handle_background_message(&mut self, msg: BackgroundMessage) {
+        match msg {
+            BackgroundMessage::ModelProgress { progress, message } => {
+                self.state
+                    .background_task
+                    .update_progress(progress, Some(message.clone()));
+                self.state.status.set_message(&message, MessageType::Info);
+            }
+            BackgroundMessage::ModelReady {
+                model_id,
+                load_time_secs,
+            } => {
+                self.state.background_task.complete();
+                self.state.model_loading = ModelLoadingState::ready(&model_id, load_time_secs);
+                self.state.status.set_message(
+                    &format!("Model {} loaded in {:.1}s", model_id, load_time_secs),
+                    MessageType::Success,
+                );
+            }
+            BackgroundMessage::ModelError { model_id, error } => {
+                self.state.background_task.fail(&error);
+                self.state.model_loading = ModelLoadingState::error(&model_id, &error);
+                self.state.status.set_message(
+                    &format!("Failed to load {}: {}", model_id, error),
+                    MessageType::Error,
+                );
+            }
+            BackgroundMessage::AnalysisComplete { path, suggestions } => {
+                self.state.background_task.complete();
+                self.state.analyzing = false;
+                self.handle_analysis_complete(&path, suggestions);
+            }
+            BackgroundMessage::AnalysisError { path, error } => {
+                self.state.background_task.fail(&error);
+                self.state.analyzing = false;
+                self.state.analysis_error = Some(error.clone());
+                self.state.status.set_message(
+                    &format!("Analysis failed for {}: {}", path.display(), error),
+                    MessageType::Error,
+                );
+            }
+        }
+    }
+
+    /// Handle analysis completion by updating the current file's suggestions.
+    fn handle_analysis_complete(&mut self, path: &Path, suggestions: Vec<Suggestion>) {
+        use crate::models::AnalysisState;
+
+        // Only apply if we're still looking at the same file
+        let Some(ref current) = self.state.current_file else {
+            return;
+        };
+        if current.path != path {
+            return;
+        }
+
+        let suggestion_count = suggestions.len();
+
+        // Clone frontmatter for list conversion before mutable borrow
+        let frontmatter = current.frontmatter.clone();
+
+        // Convert list-type suggestions to ListSuggestion for selective acceptance (T041)
+        self.state.list_suggestions = Self::convert_to_list_suggestions(&suggestions, &frontmatter);
+
+        // Update the file's analysis state
+        if let Some(ref mut current) = self.state.current_file {
+            current.analysis_state = AnalysisState::Analyzed {
+                suggestions: suggestions.clone(),
+                location_suggestion: None, // TODO: Extract location suggestion
+            };
+        }
+
+        // Update the suggestions panel
+        self.state.suggestions_panel.set_suggestions(suggestions);
+
+        // Switch to review mode if we have suggestions
+        if self.state.suggestions_panel.has_suggestions() {
+            self.state.mode = AppMode::Review;
+            self.state.suggestions_panel.set_focused(true);
+            self.state.status.set_message(
+                &format!("{} suggestions found", suggestion_count),
+                MessageType::Info,
+            );
+        } else {
+            self.state.status.set_message(
+                "No suggestions - metadata looks good!",
+                MessageType::Success,
+            );
+        }
+    }
+
+    /// Convert analysis suggestions to ListSuggestion for selective item acceptance.
+    ///
+    /// Extracts Tags, People, and Companies suggestions and combines them with
+    /// existing frontmatter values for item-by-item review.
+    fn convert_to_list_suggestions(
+        suggestions: &[Suggestion],
+        frontmatter: &crate::models::Frontmatter,
+    ) -> Vec<ListSuggestion> {
+        let mut list_suggestions = Vec::new();
+
+        for suggestion in suggestions {
+            let (existing, suggested) = match suggestion.field {
+                SuggestionField::Tags => {
+                    let suggested = suggestion.suggested_value.as_list().to_vec();
+                    (frontmatter.tags.clone(), suggested)
+                }
+                SuggestionField::People => {
+                    let suggested = suggestion.suggested_value.as_list().to_vec();
+                    (frontmatter.people.clone(), suggested)
+                }
+                SuggestionField::Companies => {
+                    let suggested = suggestion.suggested_value.as_list().to_vec();
+                    (frontmatter.companies.clone(), suggested)
+                }
+                // Skip single-value fields (Title, Description) - they're not list-based
+                SuggestionField::Title | SuggestionField::Description => continue,
+            };
+
+            let list = ListSuggestion::from_existing_and_suggestions(
+                suggestion.field,
+                &existing,
+                &suggested,
+            );
+
+            // Only add if there are items to show
+            if !list.is_empty() {
+                list_suggestions.push(list);
+            }
+        }
+
+        list_suggestions
+    }
+
+    /// Start model loading in background (T017).
+    ///
+    /// Spawns an async task to initialize the LLM model without blocking the UI.
+    /// Progress and completion are reported via the background message channel.
+    fn start_model_loading(&mut self) {
+        // Update UI state to show loading
+        self.state.background_task = TaskState::loading_model(&self.state.selected_model_id);
+        self.state.model_loading = ModelLoadingState::loading(&self.state.selected_model_id);
+        self.state
+            .status
+            .set_message("Loading LLM model...", MessageType::Info);
+
+        // Clone what we need for the spawned task
+        let llm_service = Arc::clone(&self.llm_service);
+        let bg_tx = self.bg_tx.clone();
+        let model_id = self.state.selected_model_id.clone();
+
+        // Spawn the model loading task
+        tokio::spawn(async move {
+            let start_time = Instant::now();
+
+            // Send initial progress
+            let _ = bg_tx
+                .send(BackgroundMessage::ModelProgress {
+                    progress: 0.1,
+                    message: "Initializing model...".to_string(),
+                })
+                .await;
+
+            // Acquire lock and initialize
+            let result = {
+                let mut service = llm_service.lock().await;
+                service.initialize().await
+            };
+
+            // Send result
+            match result {
+                Ok(()) => {
+                    let load_time = start_time.elapsed().as_secs_f32();
+                    let _ = bg_tx
+                        .send(BackgroundMessage::ModelReady {
+                            model_id,
+                            load_time_secs: load_time,
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::ModelError {
+                            model_id,
+                            error: e.to_string(),
+                        })
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// Start file analysis in background (T018).
+    ///
+    /// Spawns an async task to analyze the given file without blocking the UI.
+    /// Results are reported via the background message channel.
+    fn start_file_analysis(&mut self, file: MarkdownFile) {
+        let path = file.path.clone();
+
+        // Update UI state to show analyzing
+        self.state.background_task = TaskState::analyzing_file(&path);
+        self.state.analyzing = true;
+        self.state.analysis_error = None;
+        self.state
+            .status
+            .set_loading(true, Some("Analyzing file..."));
+
+        // Clone what we need for the spawned task
+        let llm_service = Arc::clone(&self.llm_service);
+        let bg_tx = self.bg_tx.clone();
+
+        // Spawn the analysis task
+        tokio::spawn(async move {
+            // Acquire lock and analyze
+            let result = {
+                let mut service = llm_service.lock().await;
+                service.analyze(&file).await
+            };
+
+            // Send result
+            match result {
+                Ok(suggestions) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::AnalysisComplete { path, suggestions })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::AnalysisError {
+                            path,
+                            error: e.to_string(),
+                        })
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// Cancel any in-flight analysis (T019).
+    ///
+    /// This marks the current analysis as cancelled. The background task will
+    /// still complete, but results will be ignored in handle_analysis_complete
+    /// since the current file will have changed.
+    #[allow(dead_code)]
+    fn cancel_analysis(&mut self) {
+        if self.state.analyzing {
+            self.state.analyzing = false;
+            self.state.background_task = TaskState::Idle;
+            self.state.status.set_loading(false, None);
+            // The background task will complete but its results will be ignored
+            // since handle_analysis_complete checks if the path matches current file
+        }
     }
 
     /// Handle key events.
@@ -1232,6 +1601,12 @@ impl App {
         // Handle model selector if visible (takes priority)
         if self.state.is_model_selector_visible() {
             self.handle_model_selector_key(key).await;
+            return Ok(());
+        }
+
+        // Handle custom entry dialog if visible (T059)
+        if self.state.custom_entry.is_visible() {
+            self.handle_custom_entry_key(key)?;
             return Ok(());
         }
 
@@ -1269,8 +1644,64 @@ impl App {
         Ok(())
     }
 
+    /// Handle key events when in list mode (navigating within a list suggestion).
+    fn handle_list_mode_key(&mut self, key: &KeyEvent) -> Result<bool> {
+        let action = map_list_mode_key(key);
+
+        match action {
+            KeyAction::ListNext => {
+                self.state.suggestions_panel.list_next();
+            }
+            KeyAction::ListPrev => {
+                self.state.suggestions_panel.list_prev();
+            }
+            KeyAction::ListAccept => {
+                self.state.suggestions_panel.accept_current();
+                self.state.dirty = true;
+                self.state.suggestions_panel.list_next();
+            }
+            KeyAction::ListReject => {
+                self.state.suggestions_panel.reject_current();
+                self.state.suggestions_panel.list_next();
+            }
+            KeyAction::ExitListMode => {
+                self.state.suggestions_panel.exit_list_mode();
+            }
+            KeyAction::AcceptAll => {
+                self.state.suggestions_panel.accept_all_list_items();
+                self.state.dirty = true;
+                self.state
+                    .status
+                    .set_message("All list items accepted", MessageType::Success);
+            }
+            KeyAction::CustomEntry => {
+                // + key - open custom entry dialog in list mode (T058)
+                self.open_custom_entry();
+            }
+            KeyAction::Quit => {
+                self.handle_quit()?;
+            }
+            KeyAction::Unknown => {
+                // Not handled in list mode
+                return Ok(false);
+            }
+            _ => {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Handle key events in browse mode.
     async fn handle_browse_key(&mut self, key: KeyEvent) -> Result<()> {
+        // If in review mode and in list mode, use list mode keybindings
+        if matches!(self.state.mode, AppMode::Review)
+            && self.state.suggestions_panel.is_in_list_mode()
+            && self.handle_list_mode_key(&key)?
+        {
+            return Ok(());
+        }
+
         let action = map_browse_key(&key, &mut self.state.key_seq);
 
         match action {
@@ -1292,6 +1723,7 @@ impl App {
                     self.state.suggestions_panel.next();
                 } else {
                     self.state.select_next();
+                    self.check_focus_change_preview();
                 }
             }
             KeyAction::Up => {
@@ -1299,26 +1731,44 @@ impl App {
                     self.state.suggestions_panel.prev();
                 } else {
                     self.state.select_prev();
+                    self.check_focus_change_preview();
                 }
             }
             KeyAction::Left => {
                 self.state.collapse_or_parent();
+                self.check_focus_change_preview();
             }
             KeyAction::Right => {
-                self.state.expand_or_child();
+                // In Review mode, l/Right can also enter list mode
+                if matches!(self.state.mode, AppMode::Review) {
+                    // Try to enter list mode, but don't fail if we can't
+                    let _ = self.state.suggestions_panel.enter_list_mode();
+                } else {
+                    self.state.expand_or_child();
+                    self.check_focus_change_preview();
+                }
             }
             KeyAction::First => {
                 self.state.select_first();
+                self.check_focus_change_preview();
             }
             KeyAction::Last => {
                 self.state.select_last();
+                self.check_focus_change_preview();
             }
             KeyAction::Enter => {
                 // If files are marked and in Browse mode, start queue processing
                 if matches!(self.state.mode, AppMode::Browse) && self.state.has_marked_files() {
                     self.start_queue_processing().await?;
+                } else if matches!(self.state.mode, AppMode::Review) {
+                    // In Review mode, Enter/l enters list mode for list-type suggestions
+                    if !self.state.suggestions_panel.enter_list_mode() {
+                        // If enter_list_mode returned false, this isn't a list suggestion
+                        // Fall back to default behavior
+                        self.handle_file_selection()?;
+                    }
                 } else {
-                    self.handle_file_selection().await?;
+                    self.handle_file_selection()?;
                 }
             }
             KeyAction::Space => {
@@ -1338,7 +1788,7 @@ impl App {
                     }
                 } else {
                     // In Review mode, toggle expansion like before
-                    self.handle_file_selection().await?;
+                    self.handle_file_selection()?;
                 }
             }
             KeyAction::Search => {
@@ -1433,6 +1883,10 @@ impl App {
                 // M key - open model selection overlay
                 self.state.show_model_selector();
             }
+            KeyAction::CustomEntry => {
+                // + key - open custom entry dialog (T058)
+                self.open_custom_entry();
+            }
             KeyAction::Unknown => {
                 // Ignore unknown keys
             }
@@ -1471,19 +1925,21 @@ impl App {
                     }
 
                     // Switch the LLM service to the new model
-                    match self.llm_service.switch_model(&model_id).await {
+                    let mut service = self.llm_service.lock().await;
+                    match service.switch_model(&model_id).await {
                         Ok(()) => {
                             // Update loading state in UI
-                            self.state.model_loading = self.llm_service.loading_state().clone();
+                            self.state.model_loading = service.loading_state().clone();
                         }
                         Err(e) => {
-                            self.state.model_loading = self.llm_service.loading_state().clone();
+                            self.state.model_loading = service.loading_state().clone();
                             self.state.status.set_message(
                                 &format!("Failed to switch model: {}", e),
                                 MessageType::Error,
                             );
                         }
                     }
+                    drop(service); // Release lock before saving config
 
                     // Save model preference to config file
                     if let Err(e) = self.config.set_selected_model(&model_id) {
@@ -1503,66 +1959,145 @@ impl App {
         }
     }
 
+    /// Handle key events when custom entry dialog is visible (T059).
+    fn handle_custom_entry_key(&mut self, key: KeyEvent) -> Result<()> {
+        let action = map_edit_key(&key);
+
+        match action {
+            KeyAction::Escape => {
+                // Cancel and close the dialog
+                self.state.custom_entry.close();
+            }
+            KeyAction::Enter => {
+                // Confirm entry and add to appropriate list (T060)
+                self.confirm_custom_entry()?;
+            }
+            KeyAction::Backspace => {
+                self.state.custom_entry.backspace();
+            }
+            KeyAction::Delete => {
+                self.state.custom_entry.delete();
+            }
+            KeyAction::Left => {
+                self.state.custom_entry.move_cursor_left();
+            }
+            KeyAction::Right => {
+                self.state.custom_entry.move_cursor_right();
+            }
+            KeyAction::First => {
+                // Ctrl+A or Home - go to start
+                self.state.custom_entry.move_cursor_start();
+            }
+            KeyAction::Last => {
+                // Ctrl+E or End - go to end
+                self.state.custom_entry.move_cursor_end();
+            }
+            KeyAction::Char(c) => {
+                self.state.custom_entry.insert_char(c);
+            }
+            KeyAction::Quit => {
+                self.handle_quit()?;
+            }
+            _ => {
+                // Ignore unknown keys
+            }
+        }
+        Ok(())
+    }
+
+    /// Confirm custom entry and add to the appropriate list (T060).
+    fn confirm_custom_entry(&mut self) -> Result<()> {
+        if let Some((target, value)) = self.state.custom_entry.take_value() {
+            // Find the matching list suggestion and add the custom item
+            let field = match target {
+                CustomEntryTarget::Tags => SuggestionField::Tags,
+                CustomEntryTarget::People => SuggestionField::People,
+                CustomEntryTarget::Companies => SuggestionField::Companies,
+            };
+
+            // Find or create the list suggestion for this field
+            if let Some(list) = self
+                .state
+                .list_suggestions
+                .iter_mut()
+                .find(|l| l.field == field)
+            {
+                list.add_custom(&value);
+                self.state.dirty = true;
+                self.state.status.set_message(
+                    &format!(
+                        "Added custom {}: {}",
+                        target.display_name().to_lowercase(),
+                        value
+                    ),
+                    MessageType::Success,
+                );
+            } else {
+                // No existing list for this field - create a new one
+                let mut new_list = ListSuggestion::new(field);
+                new_list.add_custom(&value);
+                self.state.list_suggestions.push(new_list);
+                self.state.dirty = true;
+                self.state.status.set_message(
+                    &format!(
+                        "Added custom {}: {}",
+                        target.display_name().to_lowercase(),
+                        value
+                    ),
+                    MessageType::Success,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the custom entry dialog for adding custom items (T058).
+    fn open_custom_entry(&mut self) {
+        // Only open if we're in review mode
+        if !matches!(self.state.mode, AppMode::Review) {
+            self.state.status.set_message(
+                "Custom entry only available in review mode",
+                MessageType::Warning,
+            );
+            return;
+        }
+
+        // Get the target based on the current focus
+        if let Some(target) = self.state.suggestions_panel.custom_entry_target() {
+            self.state.custom_entry.open(target);
+        } else {
+            self.state.status.set_message(
+                "Select a list field (Tags, People, Companies) first",
+                MessageType::Warning,
+            );
+        }
+    }
+
     /// Handle file selection (Enter on a file).
-    async fn handle_file_selection(&mut self) -> Result<()> {
+    fn handle_file_selection(&mut self) -> Result<()> {
         // Open the selected file first
         self.state.open_selected_file()?;
 
-        // If we successfully loaded a markdown file, analyze it
+        // If we successfully loaded a markdown file, analyze it (non-blocking)
         if self.state.current_file.is_some() {
-            self.analyze_current_file().await?;
+            self.analyze_current_file();
         }
 
         Ok(())
     }
 
-    /// Analyze the current file with the LLM service.
-    async fn analyze_current_file(&mut self) -> Result<()> {
+    /// Analyze the current file with the LLM service (non-blocking).
+    ///
+    /// Spawns analysis in background. Results are handled via the background
+    /// message channel in handle_background_message().
+    fn analyze_current_file(&mut self) {
         let file = match &self.state.current_file {
             Some(f) => f.clone(),
-            None => return Ok(()),
+            None => return,
         };
 
-        // Clear any previous error
-        self.state.analysis_error = None;
-
-        // Set analyzing state
-        self.state.analyzing = true;
-        self.state
-            .status
-            .set_loading(true, Some("Analyzing file..."));
-
-        // Run analysis
-        match self.llm_service.analyze(&file).await {
-            Ok(suggestions) => {
-                self.state.analyzing = false;
-                self.state.suggestions_panel.set_suggestions(suggestions);
-
-                // Switch to review mode if we have suggestions
-                if self.state.suggestions_panel.has_suggestions() {
-                    self.state.mode = AppMode::Review;
-                    self.state.suggestions_panel.set_focused(true);
-                    self.state.status.set_message(
-                        &format!("{} suggestions found", self.state.suggestions_panel.len()),
-                        MessageType::Info,
-                    );
-                } else {
-                    self.state.status.set_message(
-                        "No suggestions - metadata looks good!",
-                        MessageType::Success,
-                    );
-                }
-            }
-            Err(e) => {
-                self.state.analyzing = false;
-                self.state.analysis_error = Some(e.to_string());
-                self.state
-                    .status
-                    .set_message("Analysis failed", MessageType::Error);
-            }
-        }
-
-        Ok(())
+        // Start background analysis (T029)
+        self.start_file_analysis(file);
     }
 
     /// Save accepted suggestion changes to file.
@@ -1585,9 +2120,9 @@ impl App {
             }
         };
 
-        // Apply accepted suggestions to frontmatter
+        // Apply accepted suggestions to frontmatter, merging with existing values
         let suggestions = self.state.suggestions_panel.suggestions();
-        let changes = apply_suggestions(&mut file.frontmatter, suggestions);
+        let changes = apply_suggestions_merged(&mut file.frontmatter, suggestions);
 
         if changes == 0 {
             self.state
@@ -1744,10 +2279,12 @@ impl App {
         let folder_tree = self.build_folder_tree();
 
         // Get location suggestion from LLM
-        let suggestion = self
-            .llm_service
-            .analyze_location(file, &folder_tree, &self.state.root_dir)
-            .await?;
+        let suggestion = {
+            let service = self.llm_service.lock().await;
+            service
+                .analyze_location(file, &folder_tree, &self.state.root_dir)
+                .await?
+        };
 
         let mut location = match suggestion {
             Some(s) => s,
@@ -2201,10 +2738,10 @@ impl App {
         let (pos, total) = self.state.queue_progress();
         self.state.status.set_queue_progress(Some(pos), Some(total));
 
-        // Load and analyze the file
+        // Load and analyze the file (non-blocking)
         self.load_file_by_path(&path)?;
         if self.state.current_file.is_some() {
-            self.analyze_current_file().await?;
+            self.analyze_current_file();
         }
 
         Ok(())
@@ -2328,9 +2865,9 @@ impl App {
             None => return Ok(0),
         };
 
-        // Apply accepted suggestions to frontmatter
+        // Apply accepted suggestions to frontmatter, merging with existing values
         let suggestions = self.state.suggestions_panel.suggestions();
-        let changes = apply_suggestions(&mut file.frontmatter, suggestions);
+        let changes = apply_suggestions_merged(&mut file.frontmatter, suggestions);
 
         if changes > 0 {
             // Combine frontmatter and body
@@ -2567,8 +3104,7 @@ mod tests {
     #[test]
     fn test_with_config_model_valid_id() {
         // Test with a valid model ID
-        let (state, warning) =
-            AppState::with_config_model(PathBuf::from("/test"), "llama-3.2-3b");
+        let (state, warning) = AppState::with_config_model(PathBuf::from("/test"), "llama-3.2-3b");
         assert_eq!(state.selected_model_id, "llama-3.2-3b");
         assert!(warning.is_none());
     }

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 /// Initialize the logging system.
 ///
@@ -47,8 +47,7 @@ pub fn init(verbose: bool) -> Option<WorkerGuard> {
         Some(guard)
     } else {
         // In non-verbose mode, set up a no-op subscriber
-        let subscriber = tracing_subscriber::registry()
-            .with(EnvFilter::new("off"));
+        let subscriber = tracing_subscriber::registry().with(EnvFilter::new("off"));
 
         if tracing::subscriber::set_global_default(subscriber).is_err() {
             // Subscriber already set, that's fine

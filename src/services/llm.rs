@@ -8,8 +8,9 @@ use crate::models::{
     ComputeDevice, Frontmatter, MarkdownFile, ModelLoadingState, Suggestion, SuggestionField,
     SuggestionId, SuggestionValue,
 };
-use crate::services::inference_backend::{GenerationParams, InferenceBackend, ModelConfig};
 use crate::services::ModelRegistry;
+#[cfg(feature = "real-llm")]
+use crate::services::inference_backend::{GenerationParams, InferenceBackend, ModelConfig};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -254,7 +255,10 @@ impl LlmService {
             eprintln!("[VERBOSE]   Model: {}", self.config.model_id);
             eprintln!("[VERBOSE]   Mock mode: {}", self.config.mock_mode);
             eprintln!("[VERBOSE]   Quantization: {}", self.config.quantization);
-            eprintln!("[VERBOSE]   Compute device: {:?}", self.config.compute_device);
+            eprintln!(
+                "[VERBOSE]   Compute device: {:?}",
+                self.config.compute_device
+            );
         }
 
         if self.config.mock_mode {
@@ -270,7 +274,10 @@ impl LlmService {
         self.check_auth_requirements(&self.config.model_id)?;
 
         if self.config.verbose {
-            eprintln!("[VERBOSE] Loading model from HuggingFace: {}", self.config.model_id);
+            eprintln!(
+                "[VERBOSE] Loading model from HuggingFace: {}",
+                self.config.model_id
+            );
         }
 
         self.load_model_internal(&self.config.model_id.clone())
@@ -321,9 +328,10 @@ impl LlmService {
             use crate::services::model_downloader::download_model_async;
 
             // Get model info from registry
-            let model_info = self.registry.find(model_id).ok_or_else(|| {
-                AppError::UnknownModel(model_id.to_string())
-            })?;
+            let model_info = self
+                .registry
+                .find(model_id)
+                .ok_or_else(|| AppError::UnknownModel(model_id.to_string()))?;
 
             // Update loading state with progress
             self.loading_state = ModelLoadingState::loading_with_progress(
@@ -333,9 +341,11 @@ impl LlmService {
             );
 
             // Download the GGUF model if not cached
-            let model_path = download_model_async(model_info, None).await.inspect_err(|e| {
-                self.loading_state = ModelLoadingState::error(model_id, e.to_string());
-            })?;
+            let model_path = download_model_async(model_info, None)
+                .await
+                .inspect_err(|e| {
+                    self.loading_state = ModelLoadingState::error(model_id, e.to_string());
+                })?;
 
             self.loading_state = ModelLoadingState::loading_with_progress(
                 model_id,
@@ -347,23 +357,27 @@ impl LlmService {
             let mut backend = LlamaInferenceBackend::with_verbose(self.config.verbose);
 
             // Configure model loading
-            let n_gpu_layers = if self.config.compute_device.is_gpu() { -1 } else { 0 };
+            let n_gpu_layers = if self.config.compute_device.is_gpu() {
+                -1
+            } else {
+                0
+            };
             let model_config = ModelConfig::new(&model_path)
                 .with_gpu_layers(n_gpu_layers)
                 .with_context_size(model_info.context_size)
                 .with_compute_device(self.config.compute_device.clone())
                 .with_verbose(self.config.verbose);
 
-            self.loading_state = ModelLoadingState::loading_with_progress(
-                model_id,
-                0.5,
-                "Loading model weights...",
-            );
+            self.loading_state =
+                ModelLoadingState::loading_with_progress(model_id, 0.5, "Loading model weights...");
 
             // Load the model
-            backend.load_model(&model_path, &model_config).await.inspect_err(|e| {
-                self.loading_state = ModelLoadingState::error(model_id, e.to_string());
-            })?;
+            backend
+                .load_model(&model_path, &model_config)
+                .await
+                .inspect_err(|e| {
+                    self.loading_state = ModelLoadingState::error(model_id, e.to_string());
+                })?;
 
             self.backend = Some(Box::new(backend));
         }
@@ -504,7 +518,10 @@ impl LlmService {
 
         // Verbose logging: show LLM response
         if self.config.verbose {
-            eprintln!("[VERBOSE] LLM RESPONSE (took {:.2}s):", elapsed.as_secs_f64());
+            eprintln!(
+                "[VERBOSE] LLM RESPONSE (took {:.2}s):",
+                elapsed.as_secs_f64()
+            );
             eprintln!("{}", content);
             eprintln!("{}", "=".repeat(80));
         }
@@ -1013,9 +1030,9 @@ Required JSON structure:
 }
 
 Guidelines:
-- Tags: lowercase, hyphenated, relevant to content (max 10)
-- People: Full names mentioned in the content
-- Companies: Organization, project, or product names
+- Tags: lowercase, hyphenated, relevant to content (suggest 3-5)
+- People: Full names mentioned in the content (include all relevant)
+- Companies: Organization, project, or product names (include all relevant)
 - Title: Only suggest if missing or clearly improvable
 - Description: Only suggest if missing
 - Return empty arrays [] if no relevant items found"#

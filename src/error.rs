@@ -111,6 +111,18 @@ pub enum AppError {
     /// HuggingFace authentication required.
     #[error("Model {0} requires HuggingFace authentication. Set HF_TOKEN environment variable.")]
     AuthRequired(String),
+
+    /// Background task was cancelled.
+    #[error("Task cancelled: {0}")]
+    TaskCancelled(String),
+
+    /// Background task timed out.
+    #[error("Task timed out after {0} seconds")]
+    TaskTimeout(u64),
+
+    /// Duplicate item (e.g., adding existing tag).
+    #[error("Duplicate item: {0}")]
+    DuplicateItem(String),
 }
 
 /// Result type alias using AppError.

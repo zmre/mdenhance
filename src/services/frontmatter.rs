@@ -274,6 +274,96 @@ pub fn apply_suggestions(frontmatter: &mut Frontmatter, suggestions: &[Suggestio
     changes
 }
 
+/// Merge two lists with case-insensitive deduplication.
+///
+/// Preserves order: existing items first, then new items that aren't duplicates.
+/// Comparison is case-insensitive, but original casing is preserved.
+pub fn merge_list_values(existing: &[String], new_items: &[String]) -> Vec<String> {
+    let mut result = existing.to_vec();
+    let existing_lower: std::collections::HashSet<String> =
+        existing.iter().map(|s| s.to_lowercase()).collect();
+
+    for item in new_items {
+        if !existing_lower.contains(&item.to_lowercase()) {
+            result.push(item.clone());
+        }
+    }
+
+    result
+}
+
+/// Apply accepted suggestions to a frontmatter struct, merging list values.
+///
+/// Unlike `apply_suggestions`, this function preserves existing values in list fields
+/// (tags, people, companies) and merges new accepted values with case-insensitive
+/// deduplication.
+///
+/// Only applies suggestions with Accepted or Edited status.
+/// Returns the number of changes applied.
+pub fn apply_suggestions_merged(
+    frontmatter: &mut Frontmatter,
+    suggestions: &[Suggestion],
+) -> usize {
+    let mut changes = 0;
+
+    for suggestion in suggestions {
+        // Only apply accepted or edited suggestions
+        if !matches!(
+            suggestion.status,
+            SuggestionStatus::Accepted | SuggestionStatus::Edited
+        ) {
+            continue;
+        }
+
+        match suggestion.field {
+            SuggestionField::Title => {
+                if let Some(title) = suggestion.suggested_value.as_single() {
+                    frontmatter.title = Some(title.to_string());
+                    changes += 1;
+                }
+            }
+            SuggestionField::Description => {
+                if let Some(desc) = suggestion.suggested_value.as_single() {
+                    frontmatter.description = Some(desc.to_string());
+                    changes += 1;
+                }
+            }
+            SuggestionField::Tags => {
+                let new_tags = suggestion.suggested_value.as_list();
+                if !new_tags.is_empty() {
+                    let merged = merge_list_values(&frontmatter.tags, new_tags);
+                    if merged != frontmatter.tags {
+                        frontmatter.tags = merged;
+                        changes += 1;
+                    }
+                }
+            }
+            SuggestionField::People => {
+                let new_people = suggestion.suggested_value.as_list();
+                if !new_people.is_empty() {
+                    let merged = merge_list_values(&frontmatter.people, new_people);
+                    if merged != frontmatter.people {
+                        frontmatter.people = merged;
+                        changes += 1;
+                    }
+                }
+            }
+            SuggestionField::Companies => {
+                let new_companies = suggestion.suggested_value.as_list();
+                if !new_companies.is_empty() {
+                    let merged = merge_list_values(&frontmatter.companies, new_companies);
+                    if merged != frontmatter.companies {
+                        frontmatter.companies = merged;
+                        changes += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    changes
+}
+
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
@@ -599,5 +689,120 @@ custom_field: custom value
         let result = prepare_document_for_save(&fm, body, true).unwrap();
         // Empty frontmatter returns just body
         assert_eq!(result, body);
+    }
+
+    #[test]
+    fn test_merge_list_values_preserves_existing() {
+        let existing = vec!["rust".to_string(), "programming".to_string()];
+        let new_items = vec!["async".to_string(), "tokio".to_string()];
+
+        let result = merge_list_values(&existing, &new_items);
+        assert_eq!(result, vec!["rust", "programming", "async", "tokio"]);
+    }
+
+    #[test]
+    fn test_merge_list_values_case_insensitive_dedup() {
+        let existing = vec!["Rust".to_string(), "Programming".to_string()];
+        let new_items = vec![
+            "rust".to_string(),
+            "PROGRAMMING".to_string(),
+            "new".to_string(),
+        ];
+
+        let result = merge_list_values(&existing, &new_items);
+        // Should keep original casing and only add "new"
+        assert_eq!(result, vec!["Rust", "Programming", "new"]);
+    }
+
+    #[test]
+    fn test_merge_list_values_empty_existing() {
+        let existing: Vec<String> = vec![];
+        let new_items = vec!["a".to_string(), "b".to_string()];
+
+        let result = merge_list_values(&existing, &new_items);
+        assert_eq!(result, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn test_merge_list_values_empty_new() {
+        let existing = vec!["a".to_string(), "b".to_string()];
+        let new_items: Vec<String> = vec![];
+
+        let result = merge_list_values(&existing, &new_items);
+        assert_eq!(result, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn test_apply_suggestions_merged_preserves_existing_tags() {
+        use crate::models::{SuggestionId, SuggestionStatus};
+
+        let mut fm = Frontmatter::default();
+        fm.tags = vec!["existing-tag".to_string(), "another-tag".to_string()];
+
+        let mut suggestion = Suggestion::new(
+            SuggestionId::new(0),
+            SuggestionField::Tags,
+            None,
+            SuggestionValue::list(vec!["new-tag".to_string(), "cool-tag".to_string()]),
+        );
+        suggestion.status = SuggestionStatus::Accepted;
+
+        let changes = apply_suggestions_merged(&mut fm, &[suggestion]);
+        assert_eq!(changes, 1);
+        assert_eq!(
+            fm.tags,
+            vec!["existing-tag", "another-tag", "new-tag", "cool-tag"]
+        );
+    }
+
+    #[test]
+    fn test_apply_suggestions_merged_deduplicates_case_insensitive() {
+        use crate::models::{SuggestionId, SuggestionStatus};
+
+        let mut fm = Frontmatter::default();
+        fm.tags = vec!["Rust".to_string()];
+        fm.people = vec!["Alice Smith".to_string()];
+
+        let mut tag_sugg = Suggestion::new(
+            SuggestionId::new(0),
+            SuggestionField::Tags,
+            None,
+            SuggestionValue::list(vec!["rust".to_string(), "new".to_string()]),
+        );
+        tag_sugg.status = SuggestionStatus::Accepted;
+
+        let mut people_sugg = Suggestion::new(
+            SuggestionId::new(1),
+            SuggestionField::People,
+            None,
+            SuggestionValue::list(vec!["ALICE SMITH".to_string(), "Bob".to_string()]),
+        );
+        people_sugg.status = SuggestionStatus::Accepted;
+
+        let changes = apply_suggestions_merged(&mut fm, &[tag_sugg, people_sugg]);
+        assert_eq!(changes, 2);
+        // Original casing preserved, duplicates not added
+        assert_eq!(fm.tags, vec!["Rust", "new"]);
+        assert_eq!(fm.people, vec!["Alice Smith", "Bob"]);
+    }
+
+    #[test]
+    fn test_apply_suggestions_merged_rejected_not_added() {
+        use crate::models::{SuggestionId, SuggestionStatus};
+
+        let mut fm = Frontmatter::default();
+        fm.tags = vec!["existing".to_string()];
+
+        let mut suggestion = Suggestion::new(
+            SuggestionId::new(0),
+            SuggestionField::Tags,
+            None,
+            SuggestionValue::list(vec!["rejected-tag".to_string()]),
+        );
+        suggestion.status = SuggestionStatus::Rejected;
+
+        let changes = apply_suggestions_merged(&mut fm, &[suggestion]);
+        assert_eq!(changes, 0);
+        assert_eq!(fm.tags, vec!["existing"]);
     }
 }

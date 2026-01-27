@@ -104,6 +104,24 @@ pub enum KeyAction {
     /// Open model selection overlay (M)
     ModelSelect,
 
+    // List mode operations (T048-T050)
+    /// Navigate to next item in list (j in list mode)
+    ListNext,
+    /// Navigate to previous item in list (k in list mode)
+    ListPrev,
+    /// Accept current list item (a/y in list mode)
+    ListAccept,
+    /// Reject current list item (r/n/x in list mode)
+    ListReject,
+    /// Exit list mode / collapse list (Tab/Esc in list mode)
+    ExitListMode,
+    /// Enter list mode / expand list (Enter/l in category view)
+    EnterListMode,
+
+    // Custom entry (T058)
+    /// Open custom entry dialog (+)
+    CustomEntry,
+
     /// Unknown key - not mapped to any action
     Unknown,
 }
@@ -207,6 +225,9 @@ pub fn map_browse_key(key: &KeyEvent, seq_state: &mut KeySequenceState) -> KeyAc
         // Model selection
         KeyCode::Char('M') => KeyAction::ModelSelect,
 
+        // Custom entry (T058)
+        KeyCode::Char('+') => KeyAction::CustomEntry,
+
         _ => KeyAction::Unknown,
     }
 }
@@ -264,6 +285,41 @@ pub fn map_confirm_key(key: &KeyEvent) -> KeyAction {
     match key.code {
         KeyCode::Char('y' | 'Y') | KeyCode::Enter => KeyAction::Accept,
         KeyCode::Char('n' | 'N') | KeyCode::Esc => KeyAction::Reject,
+        _ => KeyAction::Unknown,
+    }
+}
+
+/// Map a crossterm KeyEvent to a KeyAction in List mode (T048-T050).
+///
+/// List mode is for navigating within an expanded list of items (tags, people, etc.).
+/// Uses j/k for item navigation, a/y for accept, r/n/x for reject, Tab/Esc to exit.
+pub fn map_list_mode_key(key: &KeyEvent) -> KeyAction {
+    // Handle modifiers
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('c') => KeyAction::Quit,
+            _ => KeyAction::Unknown,
+        };
+    }
+
+    match key.code {
+        // Navigation within list (T048)
+        KeyCode::Char('j') | KeyCode::Down => KeyAction::ListNext,
+        KeyCode::Char('k') | KeyCode::Up => KeyAction::ListPrev,
+
+        // Accept/Reject items (T049)
+        KeyCode::Char('a' | 'y') => KeyAction::ListAccept,
+        KeyCode::Char('r' | 'n' | 'x') => KeyAction::ListReject,
+
+        // Exit list mode (T050)
+        KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => KeyAction::ExitListMode,
+
+        // Accept all items in list
+        KeyCode::Char('A') => KeyAction::AcceptAll,
+
+        // Custom entry (T058) - also available in list mode
+        KeyCode::Char('+') => KeyAction::CustomEntry,
+
         _ => KeyAction::Unknown,
     }
 }
@@ -451,5 +507,96 @@ mod tests {
             KeyAction::Accept
         );
         assert_eq!(map_confirm_key(&make_key(KeyCode::Esc)), KeyAction::Reject);
+    }
+
+    // List mode tests (T048-T050)
+
+    #[test]
+    fn test_list_mode_navigation() {
+        // T048: j/k for list navigation
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('j'))),
+            KeyAction::ListNext
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Down)),
+            KeyAction::ListNext
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('k'))),
+            KeyAction::ListPrev
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Up)),
+            KeyAction::ListPrev
+        );
+    }
+
+    #[test]
+    fn test_list_mode_accept_reject() {
+        // T049: a/y for accept, r/n/x for reject
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('a'))),
+            KeyAction::ListAccept
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('y'))),
+            KeyAction::ListAccept
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('r'))),
+            KeyAction::ListReject
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('n'))),
+            KeyAction::ListReject
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('x'))),
+            KeyAction::ListReject
+        );
+    }
+
+    #[test]
+    fn test_list_mode_exit() {
+        // T050: Tab/Esc to exit list mode
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Tab)),
+            KeyAction::ExitListMode
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Esc)),
+            KeyAction::ExitListMode
+        );
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('q'))),
+            KeyAction::ExitListMode
+        );
+    }
+
+    #[test]
+    fn test_list_mode_ctrl_c_quits() {
+        assert_eq!(map_list_mode_key(&make_ctrl_key('c')), KeyAction::Quit);
+    }
+
+    // Custom entry tests (T058)
+
+    #[test]
+    fn test_custom_entry_keybinding() {
+        let mut seq = KeySequenceState::new();
+        // + key should open custom entry in browse mode
+        assert_eq!(
+            map_browse_key(&make_key(KeyCode::Char('+')), &mut seq),
+            KeyAction::CustomEntry
+        );
+    }
+
+    #[test]
+    fn test_custom_entry_in_list_mode() {
+        // + key should also work in list mode
+        assert_eq!(
+            map_list_mode_key(&make_key(KeyCode::Char('+'))),
+            KeyAction::CustomEntry
+        );
     }
 }

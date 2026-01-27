@@ -6,6 +6,7 @@
 // Allow dead code in UI - these define the public API
 #![allow(dead_code)]
 
+mod custom_entry;
 mod editor;
 mod file_tree;
 mod help;
@@ -16,6 +17,7 @@ mod status;
 mod suggestions;
 mod theme;
 
+pub use custom_entry::{CustomEntryState, CustomEntryTarget, render_custom_entry};
 pub use editor::{EditorState, render_inline_editor};
 pub use file_tree::FileTree;
 #[allow(unused_imports)]
@@ -28,7 +30,10 @@ pub use layout::{
 #[allow(unused_imports)]
 pub use model_selector::{ModelSelectorState, render_model_selector};
 #[allow(unused_imports)]
-pub use preview::{PreviewState, render_frontmatter_preview, render_preview};
+pub use preview::{
+    MarkdownStyler, PreviewRequest, PreviewState, render_frontmatter_preview, render_preview,
+    render_preview_with_theme,
+};
 pub use status::{MessageType, StatusBar};
 #[allow(unused_imports)]
 pub use suggestions::{SuggestionsPanel, render_suggestions_summary};

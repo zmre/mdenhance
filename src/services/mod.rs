@@ -24,8 +24,9 @@ pub use file_mover::{MoveOperation, MoveResult};
 pub use file_scanner::FileScanner;
 #[allow(unused_imports)]
 pub use frontmatter::{
-    apply_suggestions, combine_document, has_empty_body, parse_document, parse_frontmatter,
-    prepare_document_for_save, serialize_frontmatter, split_document,
+    apply_suggestions, apply_suggestions_merged, combine_document, has_empty_body,
+    merge_list_values, parse_document, parse_frontmatter, prepare_document_for_save,
+    serialize_frontmatter, split_document,
 };
 #[allow(unused_imports)]
 pub use inference_backend::{GenerationParams, InferenceBackend, ModelConfig};

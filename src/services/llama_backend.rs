@@ -81,13 +81,8 @@ mod implementation {
             params: &GenerationParams,
         ) -> Result<String> {
             // Create context parameters
-            let ctx_size = self
-                .config
-                .as_ref()
-                .map(|c| c.context_size)
-                .unwrap_or(4096);
-            let ctx_params = LlamaContextParams::default()
-                .with_n_ctx(NonZeroU32::new(ctx_size));
+            let ctx_size = self.config.as_ref().map(|c| c.context_size).unwrap_or(4096);
+            let ctx_params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(ctx_size));
 
             // Create context
             let mut ctx = model
@@ -221,8 +216,8 @@ mod implementation {
                 LlamaModelParams::default().with_n_gpu_layers(config.n_gpu_layers as u32);
 
             // Load the model
-            let model = LlamaModel::load_from_file(&backend, model_path, &model_params).map_err(
-                |e| {
+            let model =
+                LlamaModel::load_from_file(&backend, model_path, &model_params).map_err(|e| {
                     let error_msg = format!("{}", e);
                     if error_msg.contains("memory") || error_msg.contains("alloc") {
                         AppError::InsufficientMemory {
@@ -233,8 +228,7 @@ mod implementation {
                     } else {
                         AppError::ModelInit(format!("Failed to load model: {}", e))
                     }
-                },
-            )?;
+                })?;
 
             debug!("Model loaded successfully");
 
@@ -255,9 +249,10 @@ mod implementation {
                 AppError::LlmInference("Model not loaded. Call load_model() first.".to_string())
             })?;
 
-            let backend = self.backend.as_ref().ok_or_else(|| {
-                AppError::LlmInference("Backend not initialized.".to_string())
-            })?;
+            let backend = self
+                .backend
+                .as_ref()
+                .ok_or_else(|| AppError::LlmInference("Backend not initialized.".to_string()))?;
 
             // Build chat prompt
             let prompt = self.build_chat_prompt(system_prompt, user_prompt);

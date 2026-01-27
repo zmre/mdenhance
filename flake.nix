@@ -55,7 +55,8 @@
         nativeBuildInputs = with pkgs; [
           cmake # Required for llama-cpp-sys-2
           python312
-          iconv
+        ] ++ lib.optionals stdenv.isDarwin [
+          libiconv # Provides iconv binary for build scripts
         ];
         buildInputs = with pkgs;
           lib.optionals stdenv.isLinux [
@@ -71,6 +72,8 @@
             # apple-sdk_26 bundles Metal, MetalKit, Accelerate, CoreVideo, CoreGraphics
             # frameworks automatically (new SDK pattern per NixOS/nixpkgs#346043)
             pkgs.apple-sdk_26
+            # Explicit libiconv for linking (belt-and-suspenders with SDK propagation)
+            pkgs.libiconv
           ];
       };
 
@@ -160,6 +163,17 @@
         ];
 
         RUST_LOG = "mdenhance=debug";
+
+        # Fix iconv and libc++ linking on Darwin
+        LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.isDarwin
+          (pkgs.lib.makeLibraryPath [
+            pkgs.libiconv
+            pkgs.llvmPackages.libcxx
+          ]);
+
+        # Add libc++ headers to include path for C++ compilation
+        CPLUS_INCLUDE_PATH = pkgs.lib.optionalString pkgs.stdenv.isDarwin
+          "${pkgs.llvmPackages.libcxx.dev}/include/c++/v1";
 
         # Metal toolchain access for macOS dev shells
         shellHook = pkgs.lib.optionalString pkgs.stdenv.isDarwin ''

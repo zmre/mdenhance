@@ -238,6 +238,224 @@ impl SuggestionStatus {
     }
 }
 
+use super::{ItemSource, SuggestionItem};
+
+/// A list-type suggestion (tags, people, companies) with individual item selection.
+///
+/// Unlike single-value suggestions, list suggestions contain multiple items that
+/// can each be independently accepted or rejected.
+#[derive(Debug, Clone)]
+pub struct ListSuggestion {
+    /// Which field this list represents.
+    pub field: SuggestionField,
+
+    /// Individual items in this list (LLM-suggested + user-added).
+    pub items: Vec<SuggestionItem>,
+
+    /// Currently focused item index for navigation.
+    pub focused_index: usize,
+
+    /// Whether the list is expanded (showing individual items).
+    pub expanded: bool,
+}
+
+impl ListSuggestion {
+    /// Create a new list suggestion from a suggestion field.
+    pub fn new(field: SuggestionField) -> Self {
+        Self {
+            field,
+            items: Vec::new(),
+            focused_index: 0,
+            expanded: false,
+        }
+    }
+
+    /// Create from existing frontmatter values and LLM suggestions.
+    ///
+    /// Existing values are preserved, LLM suggestions that duplicate existing
+    /// values are de-duplicated (case-insensitive).
+    pub fn from_existing_and_suggestions(
+        field: SuggestionField,
+        existing: &[String],
+        suggested: &[String],
+    ) -> Self {
+        let mut items = Vec::new();
+
+        // Add existing items first (pre-accepted)
+        for value in existing {
+            items.push(SuggestionItem::existing(value.clone()));
+        }
+
+        // Add LLM suggestions, de-duplicating case-insensitively
+        for value in suggested {
+            let normalized = value.to_lowercase();
+            let is_duplicate = items
+                .iter()
+                .any(|item| item.value.to_lowercase() == normalized);
+            if !is_duplicate {
+                items.push(SuggestionItem::suggested(value.clone()));
+            }
+        }
+
+        Self {
+            field,
+            items,
+            focused_index: 0,
+            expanded: false,
+        }
+    }
+
+    /// Check if there are any items.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Get the number of items.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Get the currently focused item.
+    pub fn focused_item(&self) -> Option<&SuggestionItem> {
+        self.items.get(self.focused_index)
+    }
+
+    /// Get the currently focused item mutably.
+    pub fn focused_item_mut(&mut self) -> Option<&mut SuggestionItem> {
+        self.items.get_mut(self.focused_index)
+    }
+
+    /// Move focus to the next item.
+    pub fn next_item(&mut self) {
+        if !self.items.is_empty() {
+            self.focused_index = (self.focused_index + 1) % self.items.len();
+        }
+    }
+
+    /// Move focus to the previous item.
+    pub fn prev_item(&mut self) {
+        if !self.items.is_empty() {
+            self.focused_index = if self.focused_index == 0 {
+                self.items.len() - 1
+            } else {
+                self.focused_index - 1
+            };
+        }
+    }
+
+    /// Accept the currently focused item.
+    pub fn accept_focused(&mut self) {
+        if let Some(item) = self.focused_item_mut() {
+            item.accept();
+        }
+    }
+
+    /// Reject the currently focused item.
+    pub fn reject_focused(&mut self) {
+        if let Some(item) = self.focused_item_mut() {
+            item.reject();
+        }
+    }
+
+    /// Accept all pending items.
+    pub fn accept_all(&mut self) {
+        for item in &mut self.items {
+            if item.is_pending() {
+                item.accept();
+            }
+        }
+    }
+
+    /// Reject all pending items.
+    pub fn reject_all(&mut self) {
+        for item in &mut self.items {
+            if item.is_pending() {
+                item.reject();
+            }
+        }
+    }
+
+    /// Add a custom user item.
+    ///
+    /// Returns true if added, false if duplicate.
+    pub fn add_custom(&mut self, value: impl Into<String>) -> bool {
+        let value = value.into();
+        let normalized = value.to_lowercase();
+
+        // Check for duplicates (case-insensitive)
+        if self
+            .items
+            .iter()
+            .any(|item| item.value.to_lowercase() == normalized)
+        {
+            return false;
+        }
+
+        self.items.push(SuggestionItem::custom(value));
+        true
+    }
+
+    /// Toggle expansion state.
+    pub fn toggle_expanded(&mut self) {
+        self.expanded = !self.expanded;
+    }
+
+    /// Get all accepted values (for saving to frontmatter).
+    pub fn accepted_values(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|item| item.is_accepted())
+            .map(|item| item.value.clone())
+            .collect()
+    }
+
+    /// Get count of pending items.
+    pub fn pending_count(&self) -> usize {
+        self.items.iter().filter(|item| item.is_pending()).count()
+    }
+
+    /// Get count of accepted items.
+    pub fn accepted_count(&self) -> usize {
+        self.items.iter().filter(|item| item.is_accepted()).count()
+    }
+
+    /// Check if any items are pending review.
+    pub fn has_pending(&self) -> bool {
+        self.items.iter().any(|item| item.is_pending())
+    }
+
+    /// Check if all items have been reviewed (none pending).
+    pub fn is_reviewed(&self) -> bool {
+        !self.has_pending()
+    }
+
+    /// Get items grouped by source for display.
+    pub fn items_by_source(
+        &self,
+    ) -> (
+        Vec<&SuggestionItem>,
+        Vec<&SuggestionItem>,
+        Vec<&SuggestionItem>,
+    ) {
+        let existing: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| i.source == ItemSource::Existing)
+            .collect();
+        let suggested: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| i.source == ItemSource::LlmSuggested)
+            .collect();
+        let custom: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| i.source == ItemSource::UserAdded)
+            .collect();
+        (existing, suggested, custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +515,176 @@ mod tests {
         let list = SuggestionValue::list(vec!["a".to_string(), "b".to_string()]);
         assert!(list.as_single().is_none());
         assert_eq!(list.as_list(), &["a", "b"]);
+    }
+
+    // ListSuggestion tests
+
+    #[test]
+    fn test_list_suggestion_new() {
+        let list = ListSuggestion::new(SuggestionField::Tags);
+        assert_eq!(list.field, SuggestionField::Tags);
+        assert!(list.is_empty());
+        assert_eq!(list.len(), 0);
+        assert!(!list.expanded);
+    }
+
+    #[test]
+    fn test_list_suggestion_from_existing_and_suggestions() {
+        let existing = vec!["rust".to_string(), "cli".to_string()];
+        let suggested = vec!["rust".to_string(), "tui".to_string()]; // "rust" is duplicate
+
+        let list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &existing,
+            &suggested,
+        );
+
+        // Should have 3 items: rust, cli (existing), tui (suggested)
+        assert_eq!(list.len(), 3);
+
+        // First two should be existing (pre-accepted)
+        assert!(list.items[0].is_existing());
+        assert!(list.items[0].is_accepted());
+        assert_eq!(list.items[0].value, "rust");
+
+        // Third should be suggested (pending)
+        assert!(!list.items[2].is_existing());
+        assert!(list.items[2].is_pending());
+        assert_eq!(list.items[2].value, "tui");
+    }
+
+    #[test]
+    fn test_list_suggestion_case_insensitive_dedup() {
+        let existing = vec!["Rust".to_string()];
+        let suggested = vec!["rust".to_string(), "RUST".to_string()]; // both duplicate
+
+        let list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &existing,
+            &suggested,
+        );
+
+        // Should have only 1 item (case-insensitive dedup)
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.items[0].value, "Rust");
+    }
+
+    #[test]
+    fn test_list_suggestion_navigation() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &["a".to_string(), "b".to_string(), "c".to_string()],
+            &[],
+        );
+
+        assert_eq!(list.focused_index, 0);
+        assert_eq!(list.focused_item().unwrap().value, "a");
+
+        list.next_item();
+        assert_eq!(list.focused_index, 1);
+        assert_eq!(list.focused_item().unwrap().value, "b");
+
+        list.next_item();
+        list.next_item();
+        // Should wrap around
+        assert_eq!(list.focused_index, 0);
+
+        list.prev_item();
+        // Should wrap to end
+        assert_eq!(list.focused_index, 2);
+    }
+
+    #[test]
+    fn test_list_suggestion_accept_reject_focused() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &[],
+            &["a".to_string(), "b".to_string()],
+        );
+
+        assert!(list.items[0].is_pending());
+
+        list.accept_focused();
+        assert!(list.items[0].is_accepted());
+
+        list.next_item();
+        list.reject_focused();
+        assert!(list.items[1].is_rejected());
+    }
+
+    #[test]
+    fn test_list_suggestion_accept_all() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &["existing".to_string()],
+            &["a".to_string(), "b".to_string()],
+        );
+
+        assert_eq!(list.pending_count(), 2);
+        assert_eq!(list.accepted_count(), 1); // existing is pre-accepted
+
+        list.accept_all();
+
+        assert_eq!(list.pending_count(), 0);
+        assert_eq!(list.accepted_count(), 3);
+    }
+
+    #[test]
+    fn test_list_suggestion_add_custom() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &["existing".to_string()],
+            &[],
+        );
+
+        // Add new custom
+        assert!(list.add_custom("custom"));
+        assert_eq!(list.len(), 2);
+        assert!(list.items[1].is_custom());
+        assert!(list.items[1].is_accepted()); // Custom items are pre-accepted
+
+        // Try to add duplicate (case-insensitive)
+        assert!(!list.add_custom("CUSTOM"));
+        assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn test_list_suggestion_accepted_values() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &["existing".to_string()],
+            &["suggested".to_string()],
+        );
+
+        // Only existing is accepted initially
+        let accepted = list.accepted_values();
+        assert_eq!(accepted, vec!["existing".to_string()]);
+
+        // Accept the suggested item
+        list.next_item();
+        list.accept_focused();
+
+        let accepted = list.accepted_values();
+        assert_eq!(
+            accepted,
+            vec!["existing".to_string(), "suggested".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_list_suggestion_has_pending() {
+        let mut list = ListSuggestion::from_existing_and_suggestions(
+            SuggestionField::Tags,
+            &["existing".to_string()],
+            &["suggested".to_string()],
+        );
+
+        assert!(list.has_pending());
+        assert!(!list.is_reviewed());
+
+        list.accept_all();
+
+        assert!(!list.has_pending());
+        assert!(list.is_reviewed());
     }
 }
