@@ -42,7 +42,7 @@ pub struct AssetMove {
 }
 
 /// Result of a move operation.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MoveResult {
     /// The new file path.
     pub new_path: PathBuf,

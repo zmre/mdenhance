@@ -122,6 +122,10 @@ pub enum KeyAction {
     /// Open custom entry dialog (+)
     CustomEntry,
 
+    // Folder selection (T5.1-T5.2)
+    /// Open folder tree panel for destination selection (f)
+    FolderSelect,
+
     /// Unknown key - not mapped to any action
     Unknown,
 }
@@ -227,6 +231,9 @@ pub fn map_browse_key(key: &KeyEvent, seq_state: &mut KeySequenceState) -> KeyAc
 
         // Custom entry (T058)
         KeyCode::Char('+') => KeyAction::CustomEntry,
+
+        // Folder selection (T5.1-T5.2)
+        KeyCode::Char('f') => KeyAction::FolderSelect,
 
         _ => KeyAction::Unknown,
     }

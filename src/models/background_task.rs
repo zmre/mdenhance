@@ -2,10 +2,12 @@
 //!
 //! Tracks model loading and file analysis operations running asynchronously.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::Suggestion;
+use super::{LocationSuggestion, Suggestion};
+use crate::services::MoveResult;
 
 /// Message types for background task communication via channels.
 #[derive(Debug, Clone)]
@@ -26,6 +28,69 @@ pub enum BackgroundMessage {
     },
     /// File analysis failed
     AnalysisError { path: PathBuf, error: String },
+
+    // Location analysis messages
+    /// Location analysis started for a file.
+    LocationAnalysisStarted { path: PathBuf },
+    /// Location analysis completed with optional suggestion.
+    LocationAnalysisComplete {
+        path: PathBuf,
+        suggestion: Option<LocationSuggestion>,
+    },
+    /// Location analysis failed with error.
+    LocationAnalysisError { path: PathBuf, error: String },
+
+    // File move messages
+    /// File move operation started.
+    MoveStarted {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    /// File move operation progress update.
+    MoveProgress {
+        step: MoveStep,
+        total_steps: usize,
+    },
+    /// File move operation completed successfully.
+    MoveComplete { result: MoveResult },
+    /// File move operation failed.
+    MoveError { error: String, rolled_back: bool },
+}
+
+/// Steps in a file move operation for progress tracking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveStep {
+    /// Updating references in files that link to the source file.
+    UpdatingReferences,
+    /// Moving the main markdown file.
+    MovingFile,
+    /// Moving file-specific assets (images, etc.).
+    MovingAssets,
+    /// Updating asset references in the moved file.
+    UpdatingAssetReferences,
+}
+
+impl MoveStep {
+    /// Get the step number (1-indexed) for progress display.
+    pub fn step_number(&self) -> usize {
+        match self {
+            Self::UpdatingReferences => 1,
+            Self::MovingFile => 2,
+            Self::MovingAssets => 3,
+            Self::UpdatingAssetReferences => 4,
+        }
+    }
+}
+
+impl fmt::Display for MoveStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UpdatingReferences => write!(f, "Updating references"),
+            Self::MovingFile => write!(f, "Moving file"),
+            Self::MovingAssets => write!(f, "Moving assets"),
+            Self::UpdatingAssetReferences => write!(f, "Updating asset references"),
+        }
+    }
 }
 
 /// Type of background operation

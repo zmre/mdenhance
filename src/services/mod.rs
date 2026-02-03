@@ -20,8 +20,8 @@ pub use asset_tracker::{AssetUsageMap, scan_assets};
 pub use file_cache::FileCache;
 pub use file_mover::FileMover;
 #[allow(unused_imports)]
-pub use file_mover::{MoveOperation, MoveResult};
-pub use file_scanner::FileScanner;
+pub use file_mover::{AssetMove, MoveOperation, MoveResult};
+pub use file_scanner::{FileScanner, generate_folder_tree};
 #[allow(unused_imports)]
 pub use frontmatter::{
     apply_suggestions, apply_suggestions_merged, combine_document, has_empty_body,

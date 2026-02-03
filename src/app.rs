@@ -17,13 +17,15 @@ use crate::models::{
 use crate::services::ModelRegistry;
 use crate::services::{
     AssetUsageMap, FileMover, FileScanner, LlmConfig, LlmService, Quantization,
-    apply_suggestions_merged, combine_document, extract_references, parse_document, scan_assets,
+    apply_suggestions_merged, combine_document, extract_references, generate_folder_tree,
+    parse_document, scan_assets,
 };
 use crate::ui::{
-    CustomEntryState, CustomEntryTarget, EditorState, FileTree, HelpOverlay, MessageType,
-    ModelSelectorState, PreviewRequest, PreviewState, StatusBar, SuggestionsPanel,
-    create_main_layout, render_custom_entry, render_help_overlay, render_inline_editor,
-    render_model_selector, render_preview,
+    CustomEntryState, CustomEntryTarget, EditorState, FileTree, FolderTreePanel, HelpOverlay,
+    MessageType, ModelSelectorState, MovePreviewState, PathEditorAction, PreviewRequest,
+    PreviewState, StatusBar, SuggestionsPanel, create_main_layout, render_custom_entry,
+    render_help_overlay, render_inline_editor, render_model_selector, render_move_preview,
+    render_preview,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures::{FutureExt, StreamExt};
@@ -39,6 +41,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
+
+/// Phase of the two-stage analysis workflow.
+///
+/// The analysis workflow consists of two phases:
+/// 1. Metadata analysis (title, tags, people, etc.)
+/// 2. Location analysis (folder recommendation based on content and structure)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // Variants used in future T1.5/T1.6 tasks
+pub enum AnalysisPhase {
+    /// No analysis in progress.
+    #[default]
+    Idle,
+    /// Phase 1: Analyzing metadata (title, tags, people, companies).
+    AnalyzingMetadata,
+    /// Phase 2: Analyzing optimal folder location.
+    AnalyzingLocation,
+}
 
 /// Top-level application state.
 pub struct AppState {
@@ -126,6 +145,18 @@ pub struct AppState {
 
     /// Custom entry dialog state for adding custom tags/people/companies.
     pub custom_entry: CustomEntryState,
+
+    /// Current phase of the two-stage analysis workflow.
+    pub analysis_phase: AnalysisPhase,
+
+    /// Location suggestion from the folder recommendation analysis.
+    pub location_suggestion: Option<LocationSuggestion>,
+
+    /// Move preview modal state.
+    pub move_preview: Option<MovePreviewState>,
+
+    /// Folder tree panel state for destination selection.
+    pub folder_tree_panel: Option<FolderTreePanel>,
 }
 
 impl AppState {
@@ -168,6 +199,10 @@ impl AppState {
             preview_request: None,
             list_suggestions: Vec::new(),
             custom_entry: CustomEntryState::new(),
+            analysis_phase: AnalysisPhase::Idle,
+            location_suggestion: None,
+            move_preview: None,
+            folder_tree_panel: None,
         }
     }
 
@@ -226,6 +261,10 @@ impl AppState {
             preview_request: None,
             list_suggestions: Vec::new(),
             custom_entry: CustomEntryState::new(),
+            analysis_phase: AnalysisPhase::Idle,
+            location_suggestion: None,
+            move_preview: None,
+            folder_tree_panel: None,
         };
 
         (state, warning)
@@ -266,6 +305,65 @@ impl AppState {
         } else {
             None
         }
+    }
+
+    /// Check if move preview modal is visible.
+    pub fn is_move_preview_visible(&self) -> bool {
+        self.move_preview.is_some()
+    }
+
+    /// Show the move preview modal with a prepared operation.
+    pub fn show_move_preview(&mut self, state: MovePreviewState) {
+        self.move_preview = Some(state);
+    }
+
+    /// Hide the move preview modal.
+    pub fn hide_move_preview(&mut self) {
+        self.move_preview = None;
+    }
+
+    /// Scroll move preview down.
+    pub fn scroll_move_preview_down(&mut self) {
+        if let Some(ref mut preview) = self.move_preview {
+            preview.scroll_down();
+        }
+    }
+
+    /// Scroll move preview up.
+    pub fn scroll_move_preview_up(&mut self) {
+        if let Some(ref mut preview) = self.move_preview {
+            preview.scroll_up();
+        }
+    }
+
+    /// Check if folder tree panel is visible.
+    pub fn is_folder_tree_visible(&self) -> bool {
+        self.folder_tree_panel.is_some()
+    }
+
+    /// Show the folder tree panel for destination selection.
+    ///
+    /// # Arguments
+    /// * `current_location` - The current file's parent directory
+    /// * `suggested_location` - The suggested destination (if any)
+    pub fn show_folder_tree(&mut self, current_location: Option<PathBuf>, suggested_location: Option<PathBuf>) {
+        self.folder_tree_panel = Some(FolderTreePanel::new(
+            self.root_dir.clone(),
+            current_location,
+            suggested_location,
+        ));
+    }
+
+    /// Hide the folder tree panel.
+    pub fn hide_folder_tree(&mut self) {
+        self.folder_tree_panel = None;
+    }
+
+    /// Get the selected folder from the tree panel.
+    pub fn folder_tree_selected(&self) -> Option<PathBuf> {
+        self.folder_tree_panel
+            .as_ref()
+            .and_then(|panel| panel.take_selected_path())
     }
 
     /// Load files from the root directory.
@@ -428,11 +526,13 @@ impl AppState {
             AppMode::Browse => "BROWSE",
             AppMode::Review => "REVIEW",
             AppMode::Edit { .. } => "EDIT",
+            AppMode::EditPath => "EDIT PATH",
             AppMode::Search => "SEARCH",
             AppMode::Confirm(_) => "CONFIRM",
             AppMode::Help => "HELP",
             AppMode::Queue => "QUEUE",
             AppMode::QueueSummary => "SUMMARY",
+            AppMode::FolderSelect => "FOLDER",
         };
         self.status.set_mode(mode_str);
 
@@ -599,6 +699,8 @@ pub enum AppMode {
     Review,
     /// Editing a specific suggestion.
     Edit { suggestion_id: SuggestionId },
+    /// Editing a path (location suggestion or manual destination).
+    EditPath,
     /// Search input active.
     Search,
     /// Confirmation dialog active.
@@ -609,6 +711,8 @@ pub enum AppMode {
     Queue,
     /// Queue summary display.
     QueueSummary,
+    /// Folder tree selection modal.
+    FolderSelect,
 }
 
 /// Confirmation action type.
@@ -805,6 +909,16 @@ impl App {
         // Draw custom entry dialog if visible (T055)
         if self.state.custom_entry.is_visible() {
             render_custom_entry(frame, area, &self.state.custom_entry);
+        }
+
+        // Draw move preview modal if visible (T2.2)
+        if let Some(ref preview_state) = self.state.move_preview {
+            render_move_preview(frame, preview_state, area);
+        }
+
+        // Draw folder tree panel if visible (T5.1)
+        if let Some(ref mut folder_panel) = self.state.folder_tree_panel {
+            folder_panel.render(frame, area);
         }
     }
 
@@ -1377,6 +1491,197 @@ impl App {
                     MessageType::Error,
                 );
             }
+
+            // Location analysis messages (T1.6)
+            BackgroundMessage::LocationAnalysisStarted { path } => {
+                self.state.status.set_message(
+                    &format!("Analyzing location for {}...", path.display()),
+                    MessageType::Info,
+                );
+            }
+            BackgroundMessage::LocationAnalysisComplete { path, suggestion } => {
+                // Verify path matches current file before updating state
+                let path_matches = self
+                    .state
+                    .current_file
+                    .as_ref()
+                    .map(|f| f.path == path)
+                    .unwrap_or(false);
+
+                if !path_matches {
+                    // File changed while analysis was running, ignore result
+                    return;
+                }
+
+                // Update analysis phase to Idle
+                self.state.analysis_phase = AnalysisPhase::Idle;
+                self.state.status.set_loading(false, None);
+
+                // Store suggestion in state
+                self.state.location_suggestion = suggestion.clone();
+
+                // Update status bar
+                if let Some(ref loc) = suggestion {
+                    let dest_name = loc
+                        .suggested_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown");
+                    let dest_dir = loc
+                        .suggested_path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("root");
+                    self.state.status.set_message(
+                        &format!("Suggest moving to {}/{}", dest_dir, dest_name),
+                        MessageType::Success,
+                    );
+                } else {
+                    self.state.status.set_message(
+                        "File is in a good location",
+                        MessageType::Info,
+                    );
+                }
+            }
+            BackgroundMessage::LocationAnalysisError { path, error } => {
+                // Verify path matches current file before updating state
+                let path_matches = self
+                    .state
+                    .current_file
+                    .as_ref()
+                    .map(|f| f.path == path)
+                    .unwrap_or(false);
+
+                if !path_matches {
+                    // File changed while analysis was running, ignore error
+                    return;
+                }
+
+                // Update analysis phase to Idle
+                self.state.analysis_phase = AnalysisPhase::Idle;
+                self.state.status.set_loading(false, None);
+
+                // Store error in state
+                self.state.analysis_error = Some(error.clone());
+
+                // Update status bar
+                self.state.status.set_message(
+                    &format!("Location analysis failed: {}", error),
+                    MessageType::Error,
+                );
+            }
+
+            // File move messages (T3.1-T3.5)
+            BackgroundMessage::MoveStarted {
+                source,
+                destination,
+            } => {
+                // Show a brief message about the move starting
+                let source_name = source
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                let dest_dir = destination
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("destination");
+                self.state.status.set_message(
+                    &format!("Moving {} to {}...", source_name, dest_dir),
+                    MessageType::Info,
+                );
+                self.state.status.set_loading(true, Some("Moving..."));
+            }
+            BackgroundMessage::MoveProgress { step, total_steps } => {
+                // T3.2: Display move progress in status bar
+                let step_num = step.step_number();
+                let progress_text = match step {
+                    crate::models::MoveStep::UpdatingReferences => "Updating references...",
+                    crate::models::MoveStep::MovingFile => "Moving file...",
+                    crate::models::MoveStep::MovingAssets => "Moving assets...",
+                    crate::models::MoveStep::UpdatingAssetReferences => "Updating asset paths...",
+                };
+                self.state.status.set_message(
+                    &format!("{} ({}/{})", progress_text, step_num, total_steps),
+                    MessageType::Info,
+                );
+            }
+            BackgroundMessage::MoveComplete { result } => {
+                // T3.3: Handle MoveComplete message
+                // Stop loading indicator
+                self.state.status.set_loading(false, None);
+
+                // Get the new path before closing modal
+                let new_path = result.new_path.clone();
+
+                // Close move preview modal
+                self.state.hide_move_preview();
+
+                // Update current file path if it was the moved file
+                if let Some(ref mut file) = self.state.current_file {
+                    if let Some(ref preview_op) = self.state.move_preview {
+                        if file.path == preview_op.operation.source {
+                            file.path = new_path.clone();
+                        }
+                    } else {
+                        // Modal already closed, check by matching against old patterns
+                        // For now just update to new path if we have an open file
+                        file.path = new_path.clone();
+                    }
+                }
+
+                // Clear location suggestion since move is complete
+                self.state.location_suggestion = None;
+                self.state.suggestions_panel.clear_location_suggestion();
+
+                // Refresh file list to show new location
+                if let Err(e) = self.state.refresh_files() {
+                    self.state.status.set_message(
+                        &format!("File moved but failed to refresh: {}", e),
+                        MessageType::Warning,
+                    );
+                    return;
+                }
+
+                // T3.5: Show success toast message with summary
+                let mut msg = format!("Moved to {}", new_path.display());
+                if result.references_updated > 0 {
+                    msg.push_str(&format!(", {} refs updated", result.references_updated));
+                }
+                if result.assets_moved > 0 {
+                    msg.push_str(&format!(", {} assets moved", result.assets_moved));
+                }
+
+                // Show any warnings
+                if !result.warnings.is_empty() {
+                    for warning in &result.warnings {
+                        // Log warnings but don't override success message
+                        tracing::warn!("Move warning: {}", warning);
+                    }
+                }
+
+                self.state.status.set_message(&msg, MessageType::Success);
+            }
+            BackgroundMessage::MoveError { error, rolled_back } => {
+                // T3.4: Handle MoveError message
+                // Stop loading indicator
+                self.state.status.set_loading(false, None);
+
+                // Close move preview modal
+                self.state.hide_move_preview();
+
+                // Keep location suggestion so user can retry or reject
+                // (don't clear location_suggestion)
+
+                // T3.5: Show error toast message with details
+                let msg = if rolled_back {
+                    format!("Move failed (changes rolled back): {}", error)
+                } else {
+                    format!("Move failed: {}", error)
+                };
+                self.state.status.set_message(&msg, MessageType::Error);
+            }
         }
     }
 
@@ -1425,6 +1730,10 @@ impl App {
                 MessageType::Success,
             );
         }
+
+        // Trigger location analysis (Phase 2 of two-phase analysis)
+        // This runs after metadata analysis completes to suggest optimal folder location
+        self.start_location_analysis(path.to_path_buf());
     }
 
     /// Convert analysis suggestions to ListSuggestion for selective item acceptance.
@@ -1574,6 +1883,122 @@ impl App {
         });
     }
 
+    /// Start location analysis in background (T1.5).
+    ///
+    /// Spawns an async task to analyze optimal folder location for the given file.
+    /// Uses the folder tree structure and file metadata (title, tags) to determine
+    /// if a better location exists. Results are reported via the background message channel.
+    #[allow(dead_code)] // Called from future T1.5 integration
+    fn start_location_analysis(&mut self, path: PathBuf) {
+        // Generate the folder tree (depth 3 as per spec)
+        let folder_tree = generate_folder_tree(&self.state.root_dir, 3);
+
+        // Get title and tags from current suggestions for prompt context
+        let (title, tags) = self.get_title_and_tags_from_suggestions();
+
+        // Get current file for analysis
+        let Some(ref current_file) = self.state.current_file else {
+            self.state.status.set_message(
+                "No file loaded for location analysis",
+                MessageType::Warning,
+            );
+            return;
+        };
+
+        // Clone what we need for the spawned task
+        let file = current_file.clone();
+        let root = self.state.root_dir.clone();
+        let llm_service = Arc::clone(&self.llm_service);
+        let bg_tx = self.bg_tx.clone();
+
+        // Update analysis phase
+        self.state.analysis_phase = AnalysisPhase::AnalyzingLocation;
+        self.state
+            .status
+            .set_loading(true, Some("Analyzing location..."));
+
+        // Spawn the location analysis task
+        tokio::spawn(async move {
+            // Notify that analysis has started
+            let _ = bg_tx
+                .send(BackgroundMessage::LocationAnalysisStarted { path: path.clone() })
+                .await;
+
+            // Build custom prompt with title/tags context if available
+            let mut file_for_analysis = file;
+            if let Some(t) = title {
+                file_for_analysis.frontmatter.title = Some(t);
+            }
+            if !tags.is_empty() {
+                file_for_analysis.frontmatter.tags = tags;
+            }
+
+            // Acquire lock and analyze location
+            let result = {
+                let service = llm_service.lock().await;
+                service
+                    .analyze_location(&file_for_analysis, &folder_tree, &root)
+                    .await
+            };
+
+            // Send result
+            match result {
+                Ok(suggestion) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::LocationAnalysisComplete { path, suggestion })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::LocationAnalysisError {
+                            path,
+                            error: e.to_string(),
+                        })
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// Extract title and tags from current suggestions panel.
+    ///
+    /// Returns (Option<title>, Vec<tags>) based on accepted/pending suggestions.
+    #[allow(dead_code)] // Called from start_location_analysis (T1.5)
+    fn get_title_and_tags_from_suggestions(&self) -> (Option<String>, Vec<String>) {
+        let mut title = None;
+        let mut tags = Vec::new();
+
+        // First check current file's frontmatter for existing values
+        if let Some(ref file) = self.state.current_file {
+            if let Some(ref t) = file.frontmatter.title {
+                title = Some(t.clone());
+            }
+            if !file.frontmatter.tags.is_empty() {
+                tags = file.frontmatter.tags.clone();
+            }
+        }
+
+        // Then check suggestions for new/updated values (they take priority)
+        for suggestion in self.state.suggestions_panel.suggestions() {
+            match suggestion.field {
+                SuggestionField::Title => {
+                    if let Some(t) = suggestion.suggested_value.as_single() {
+                        title = Some(t.to_string());
+                    }
+                }
+                SuggestionField::Tags => {
+                    let suggested_tags = suggestion.suggested_value.as_list();
+                    if !suggested_tags.is_empty() {
+                        tags = suggested_tags.to_vec();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        (title, tags)
+    }
+
     /// Cancel any in-flight analysis (T019).
     ///
     /// This marks the current analysis as cancelled. The background task will
@@ -1610,6 +2035,18 @@ impl App {
             return Ok(());
         }
 
+        // Handle move preview modal if visible (T2.3)
+        if self.state.is_move_preview_visible() {
+            self.handle_move_preview_key(key).await?;
+            return Ok(());
+        }
+
+        // Handle folder tree panel if visible (T5.2)
+        if self.state.is_folder_tree_visible() {
+            self.handle_folder_tree_key(key)?;
+            return Ok(());
+        }
+
         // Mode-specific handling
         match self.state.mode.clone() {
             AppMode::Help => {
@@ -1635,6 +2072,13 @@ impl App {
             }
             AppMode::Edit { suggestion_id } => {
                 self.handle_edit_key(key, suggestion_id)?;
+            }
+            AppMode::EditPath => {
+                self.handle_path_edit_key(key)?;
+            }
+            AppMode::FolderSelect => {
+                // Handled above with folder_tree_panel check
+                // This case is here for completeness but should not be reached
             }
         }
 
@@ -1824,30 +2268,57 @@ impl App {
                 }
             }
             KeyAction::Accept => {
-                // y key - accept focused suggestion
+                // y key - accept focused suggestion or location (T1.8, T2.4)
                 if matches!(self.state.mode, AppMode::Review) {
-                    self.state.suggestions_panel.accept_focused();
-                    self.state.dirty = true;
-                    self.state.suggestions_panel.next();
+                    if self.state.suggestions_panel.is_location_focused() {
+                        // Accept location suggestion and show move preview (T2.4)
+                        self.show_location_move_preview()?;
+                    } else {
+                        // Accept regular suggestion
+                        self.state.suggestions_panel.accept_focused();
+                        self.state.dirty = true;
+                        self.state.suggestions_panel.next();
+                    }
                 }
             }
             KeyAction::Reject => {
-                // n key - reject focused suggestion
+                // n key - reject focused suggestion or location (T1.8)
                 if matches!(self.state.mode, AppMode::Review) {
-                    self.state.suggestions_panel.reject_focused();
-                    self.state.suggestions_panel.next();
+                    if self.state.suggestions_panel.is_location_focused() {
+                        // Reject and clear location suggestion
+                        self.state.suggestions_panel.reject_location();
+                        self.state
+                            .status
+                            .set_message("Location rejected", MessageType::Info);
+                        // Navigate to previous item (since location was last)
+                        self.state.suggestions_panel.prev();
+                    } else {
+                        // Reject regular suggestion
+                        self.state.suggestions_panel.reject_focused();
+                        self.state.suggestions_panel.next();
+                    }
                 }
             }
             KeyAction::Edit => {
-                // e key - edit focused suggestion
+                // e key - edit focused suggestion or location path (T4.4)
                 if matches!(self.state.mode, AppMode::Review) {
-                    self.enter_edit_mode();
+                    if self.state.suggestions_panel.is_location_focused() {
+                        // Edit location path
+                        self.enter_path_edit_mode();
+                    } else {
+                        // Edit regular suggestion
+                        self.enter_edit_mode();
+                    }
                 }
             }
             KeyAction::AcceptAll => {
-                // Y key - accept all pending suggestions
+                // Y key - accept all pending suggestions (including location if present)
                 if matches!(self.state.mode, AppMode::Review) {
                     self.state.suggestions_panel.accept_all();
+                    // Also accept location suggestion if present (T1.8)
+                    if self.state.suggestions_panel.location_suggestion().is_some() {
+                        self.state.suggestions_panel.accept_location();
+                    }
                     self.state.dirty = true;
                     self.state
                         .status
@@ -1859,8 +2330,16 @@ impl App {
                 self.save_changes()?;
             }
             KeyAction::Move => {
-                // m key - initiate file move
-                self.initiate_file_move().await?;
+                // m key - initiate file move or set manual destination (T4.4)
+                if matches!(self.state.mode, AppMode::Review)
+                    && self.state.suggestions_panel.location_suggestion().is_none()
+                {
+                    // No location suggestion - open path editor for manual destination
+                    self.enter_manual_path_edit_mode();
+                } else {
+                    // Has location suggestion - initiate file move
+                    self.initiate_file_move().await?;
+                }
             }
             KeyAction::Skip => {
                 // S key - skip current file in queue mode
@@ -1887,12 +2366,130 @@ impl App {
                 // + key - open custom entry dialog (T058)
                 self.open_custom_entry();
             }
+            KeyAction::FolderSelect => {
+                // f key - open folder tree panel for destination selection (T5.1-T5.2)
+                if matches!(self.state.mode, AppMode::Review) {
+                    self.open_folder_tree();
+                }
+            }
             KeyAction::Unknown => {
                 // Ignore unknown keys
             }
             _ => {
                 // Other actions not implemented yet
             }
+        }
+
+        Ok(())
+    }
+
+    /// Open the folder tree panel for destination selection (T5.1).
+    fn open_folder_tree(&mut self) {
+        // Get current file location
+        let current_location = self.state.current_file
+            .as_ref()
+            .and_then(|f| f.path.parent().map(|p| p.to_path_buf()));
+
+        // Get suggested location from location suggestion
+        let suggested_location = self.state.suggestions_panel
+            .location_suggestion()
+            .map(|loc| loc.suggested_path.parent().unwrap_or(&loc.suggested_path).to_path_buf());
+
+        self.state.show_folder_tree(current_location, suggested_location);
+        self.state.mode = AppMode::FolderSelect;
+    }
+
+    /// Handle key events when folder tree panel is visible (T5.2).
+    fn handle_folder_tree_key(&mut self, key: KeyEvent) -> Result<()> {
+        match key.code {
+            // Navigation
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_next();
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_prev();
+                }
+            }
+            KeyCode::Char('g') => {
+                // gg support - check for double g
+                // For simplicity, just go to first on single g
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_first();
+                }
+            }
+            KeyCode::Char('G') => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_last();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_first();
+                }
+            }
+            KeyCode::End => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.select_last();
+                }
+            }
+
+            // Expand/collapse
+            KeyCode::Char('l') | KeyCode::Right => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.expand();
+                }
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.collapse();
+                }
+            }
+            KeyCode::Char(' ') => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.toggle_expand();
+                }
+            }
+
+            // Selection
+            KeyCode::Enter => {
+                // Select the folder and open path editor with it
+                if let Some(selected_path) = self.state.folder_tree_selected() {
+                    // Close folder tree
+                    self.state.hide_folder_tree();
+                    self.state.mode = AppMode::Review;
+
+                    // Open path editor with the selected folder
+                    self.enter_path_edit_mode_with_path(&selected_path);
+
+                    self.state.status.set_message(
+                        &format!("Selected: {}", selected_path.display()),
+                        MessageType::Info,
+                    );
+                }
+            }
+
+            // Cancel
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.state.hide_folder_tree();
+                self.state.mode = AppMode::Review;
+            }
+
+            // Page scrolling
+            KeyCode::PageUp => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.scroll_up(10);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(ref mut panel) = self.state.folder_tree_panel {
+                    panel.scroll_down(10);
+                }
+            }
+
+            _ => {}
         }
 
         Ok(())
@@ -2071,6 +2668,43 @@ impl App {
                 MessageType::Warning,
             );
         }
+    }
+
+    /// Handle key events when move preview modal is visible (T2.3).
+    async fn handle_move_preview_key(&mut self, key: KeyEvent) -> Result<()> {
+        match key.code {
+            KeyCode::Enter => {
+                // Confirm move - execute the operation (T3.1)
+                // Skip if already executing
+                if let Some(ref preview) = self.state.move_preview
+                    && preview.is_executing
+                {
+                    return Ok(());
+                }
+
+                // Start the move execution
+                self.start_file_move();
+            }
+            KeyCode::Esc => {
+                // Cancel and close the modal
+                self.state.hide_move_preview();
+                self.state
+                    .status
+                    .set_message("Move cancelled", MessageType::Info);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                // Scroll down
+                self.state.scroll_move_preview_down();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                // Scroll up
+                self.state.scroll_move_preview_up();
+            }
+            _ => {
+                // Ignore other keys
+            }
+        }
+        Ok(())
     }
 
     /// Handle file selection (Enter on a file).
@@ -2333,6 +2967,54 @@ impl App {
         Ok(())
     }
 
+    /// Show move preview modal for an accepted location suggestion (T2.4).
+    ///
+    /// This prepares the move operation using FileMover and shows the preview modal
+    /// with all affected references and assets.
+    fn show_location_move_preview(&mut self) -> Result<()> {
+        // Get the location suggestion from the suggestions panel
+        let location = match self.state.suggestions_panel.location_suggestion() {
+            Some(loc) => loc.clone(),
+            None => {
+                self.state
+                    .status
+                    .set_message("No location suggestion to accept", MessageType::Warning);
+                return Ok(());
+            }
+        };
+
+        // Check if we have a file mover
+        let mover = match &self.file_mover {
+            Some(m) => m,
+            None => {
+                self.state
+                    .status
+                    .set_message("File mover not initialized", MessageType::Error);
+                return Ok(());
+            }
+        };
+
+        // Prepare the move operation
+        match mover.prepare_move(&location.current_path, &location.suggested_path) {
+            Ok(operation) => {
+                // Create the preview state and show the modal
+                let preview_state = MovePreviewState::new(operation);
+                self.state.show_move_preview(preview_state);
+
+                // Mark location as accepted
+                self.state.suggestions_panel.accept_location();
+            }
+            Err(e) => {
+                self.state.status.set_message(
+                    &format!("Cannot prepare move: {}", e),
+                    MessageType::Error,
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     /// Execute a confirmed file move operation.
     fn execute_file_move(&mut self, suggestion: &LocationSuggestion) -> Result<()> {
         // Get the file mover
@@ -2404,6 +3086,92 @@ impl App {
         self.pending_location = None;
 
         Ok(())
+    }
+
+    /// Start executing a file move operation in the background (T3.1).
+    ///
+    /// This spawns a blocking task to execute the file move and sends
+    /// progress/completion messages via the background channel.
+    fn start_file_move(&mut self) {
+        // Get the operation from the move preview state
+        let operation = match &self.state.move_preview {
+            Some(preview) => preview.operation.clone(),
+            None => {
+                self.state.status.set_message(
+                    "No move operation to execute",
+                    MessageType::Error,
+                );
+                return;
+            }
+        };
+
+        // Clone asset map for the background task
+        let asset_map = self.state.asset_usage.clone();
+        let root = self.state.root_dir.clone();
+
+        // Mark as executing
+        if let Some(ref mut preview) = self.state.move_preview {
+            preview.set_executing(true);
+        }
+
+        // Clone channel sender for the spawned task
+        let bg_tx = self.bg_tx.clone();
+        let source = operation.source.clone();
+        let destination = operation.destination.clone();
+
+        // Spawn blocking task to execute the move
+        tokio::spawn(async move {
+            // Send MoveStarted message
+            let _ = bg_tx
+                .send(BackgroundMessage::MoveStarted {
+                    source: source.clone(),
+                    destination: destination.clone(),
+                })
+                .await;
+
+            // Execute the move in a blocking context (file I/O)
+            let result = tokio::task::spawn_blocking(move || {
+                let mut mover = FileMover::new(root, asset_map);
+                mover.execute(&operation)
+            })
+            .await;
+
+            // Handle the result
+            match result {
+                Ok(Ok(move_result)) => {
+                    let _ = bg_tx
+                        .send(BackgroundMessage::MoveComplete {
+                            result: move_result,
+                        })
+                        .await;
+                }
+                Ok(Err(e)) => {
+                    // Move failed with an error
+                    let _ = bg_tx
+                        .send(BackgroundMessage::MoveError {
+                            error: e.to_string(),
+                            rolled_back: false, // FileMover doesn't currently support rollback
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    // Task panicked
+                    let _ = bg_tx
+                        .send(BackgroundMessage::MoveError {
+                            error: format!("Move task panicked: {}", e),
+                            rolled_back: false,
+                        })
+                        .await;
+                }
+            }
+        });
+
+        // Update status
+        self.state.status.set_message(
+            "Moving file...",
+            MessageType::Info,
+        );
+        self.state.status.set_loading(true, Some("Moving..."));
     }
 
     /// Build a simple folder tree string for LLM context.
@@ -2694,6 +3462,161 @@ impl App {
         self.state
             .status
             .set_message("Edit saved", MessageType::Success);
+
+        Ok(())
+    }
+
+    // =========================================================================
+    // Path Editor Methods (T4.4)
+    // =========================================================================
+
+    /// Enter path edit mode to modify the location suggestion's destination.
+    fn enter_path_edit_mode(&mut self) {
+        let Some(location) = self.state.suggestions_panel.location_suggestion() else {
+            return;
+        };
+
+        // Get the suggested path as string (relative to root if possible)
+        let suggested_str = location
+            .suggested_path
+            .strip_prefix(&self.state.root_dir)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| location.suggested_path.display().to_string());
+
+        // Start path editing with the suggested path
+        self.state
+            .suggestions_panel
+            .start_path_editing(&suggested_str, self.state.root_dir.clone());
+
+        self.state.mode = AppMode::EditPath;
+        self.state.status.set_message(
+            "Edit path - Tab: complete | Enter: save | Esc: cancel",
+            MessageType::Info,
+        );
+    }
+
+    /// Enter path edit mode to set a manual destination (no existing location suggestion).
+    fn enter_manual_path_edit_mode(&mut self) {
+        let Some(current_file) = &self.state.current_file else {
+            self.state
+                .status
+                .set_message("No file selected", MessageType::Warning);
+            return;
+        };
+
+        // Get the current file's directory as the starting point
+        let current_dir = current_file
+            .path
+            .parent()
+            .and_then(|p| p.strip_prefix(&self.state.root_dir).ok())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+
+        // Create a temporary location suggestion for the path editor
+        // The actual LocationSuggestion will be created when the user submits
+        let current_path = current_file.path.clone();
+        self.state.suggestions_panel.set_location_suggestion(Some(
+            LocationSuggestion::new(current_path.clone(), current_path, "Custom destination"),
+        ));
+
+        // Start path editing
+        self.state
+            .suggestions_panel
+            .start_path_editing(&current_dir, self.state.root_dir.clone());
+
+        self.state.mode = AppMode::EditPath;
+        self.state.status.set_message(
+            "Set destination - Tab: complete | Enter: save | Esc: cancel",
+            MessageType::Info,
+        );
+    }
+
+    /// Enter path edit mode with a pre-selected path from folder tree (T5.2).
+    fn enter_path_edit_mode_with_path(&mut self, selected_path: &Path) {
+        let Some(current_file) = &self.state.current_file else {
+            self.state
+                .status
+                .set_message("No file selected", MessageType::Warning);
+            return;
+        };
+
+        // Convert selected path to relative path string
+        let path_str = selected_path
+            .strip_prefix(&self.state.root_dir)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| selected_path.display().to_string());
+
+        // Create or update the location suggestion with the selected path
+        let current_path = current_file.path.clone();
+        let file_name = current_file.path.file_name().unwrap_or_default();
+        let suggested_path = selected_path.join(file_name);
+
+        self.state.suggestions_panel.set_location_suggestion(Some(
+            LocationSuggestion::new(current_path, suggested_path, "Folder selected from tree"),
+        ));
+
+        // Start path editing with the selected folder
+        self.state
+            .suggestions_panel
+            .start_path_editing(&path_str, self.state.root_dir.clone());
+
+        self.state.mode = AppMode::EditPath;
+        self.state.status.set_message(
+            "Edit path - Tab: complete | Enter: save | Esc: cancel",
+            MessageType::Info,
+        );
+    }
+
+    /// Handle key events in path edit mode (T4.4).
+    fn handle_path_edit_key(&mut self, key: KeyEvent) -> Result<()> {
+        let action = self.state.suggestions_panel.handle_path_editor_key(key);
+
+        match action {
+            Some(PathEditorAction::Submit(path)) => {
+                // Validate the path exists as a directory or can be created
+                let full_path = if path.is_absolute() {
+                    path
+                } else {
+                    self.state.root_dir.join(&path)
+                };
+
+                // Construct the full destination path including the filename
+                let Some(current_file) = &self.state.current_file else {
+                    self.state.suggestions_panel.stop_path_editing();
+                    self.state.mode = AppMode::Review;
+                    return Ok(());
+                };
+
+                let filename = current_file
+                    .path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file.md".to_string());
+
+                let destination = full_path.join(&filename);
+
+                // Update the location suggestion with the new path
+                self.state
+                    .suggestions_panel
+                    .set_custom_location_path(destination);
+
+                self.state.mode = AppMode::Review;
+                self.state
+                    .status
+                    .set_message("Custom path set - press 'y' to confirm move", MessageType::Success);
+            }
+            Some(PathEditorAction::Cancel) => {
+                // Cancel editing
+                self.state.suggestions_panel.stop_path_editing();
+                self.state.mode = AppMode::Review;
+                self.state
+                    .status
+                    .set_message("Path edit cancelled", MessageType::Info);
+            }
+            Some(PathEditorAction::Continue) | None => {
+                // Continue editing
+            }
+        }
 
         Ok(())
     }

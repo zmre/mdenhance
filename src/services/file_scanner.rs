@@ -209,6 +209,86 @@ pub fn get_directories(files: &[PathBuf]) -> Vec<PathBuf> {
     dirs
 }
 
+/// Generate a text representation of the folder structure for LLM context.
+///
+/// Creates an indented tree view of directories suitable for including in
+/// prompts to help the LLM understand the project structure.
+///
+/// # Arguments
+///
+/// * `root` - The root directory to start from
+/// * `max_depth` - Maximum depth to traverse (prevents context overflow)
+///
+/// # Returns
+///
+/// A string representation of the folder tree, e.g.:
+/// ```text
+/// docs/
+///   projects/
+///   notes/
+/// images/
+/// ```
+///
+/// Hidden directories (starting with `.`) are filtered out.
+pub fn generate_folder_tree(root: &Path, max_depth: usize) -> String {
+    let mut result = String::new();
+    generate_folder_tree_recursive(root, 0, max_depth, &mut result);
+    result
+}
+
+/// Recursive helper for generating folder tree.
+fn generate_folder_tree_recursive(
+    current: &Path,
+    depth: usize,
+    max_depth: usize,
+    result: &mut String,
+) {
+    // Stop at max depth
+    if depth > max_depth {
+        return;
+    }
+
+    // Read directory entries
+    let entries = match std::fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+
+    // Collect and sort directory entries
+    let mut dirs: Vec<_> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            // Only include directories
+            e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+        })
+        .filter(|e| {
+            // Filter hidden directories
+            e.file_name()
+                .to_str()
+                .map(|name| !name.starts_with('.'))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    // Sort alphabetically by name
+    dirs.sort_by_key(|a| a.file_name());
+
+    // Generate output for each directory
+    for entry in dirs {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let indent = "  ".repeat(depth);
+
+        // Add this directory to output
+        result.push_str(&indent);
+        result.push_str(&name_str);
+        result.push_str("/\n");
+
+        // Recurse into subdirectories
+        generate_folder_tree_recursive(&entry.path(), depth + 1, max_depth, result);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +387,127 @@ mod tests {
         assert_eq!(dirs.len(), 2);
         assert!(dirs.contains(&PathBuf::from("/docs")));
         assert!(dirs.contains(&PathBuf::from("/notes")));
+    }
+
+    // Tests for generate_folder_tree
+
+    fn create_folder_tree_test_dir() -> TempDir {
+        let dir = TempDir::with_prefix("test_folder_tree_").unwrap();
+
+        // Create nested structure
+        fs::create_dir_all(dir.path().join("docs/projects")).unwrap();
+        fs::create_dir_all(dir.path().join("docs/notes")).unwrap();
+        fs::create_dir_all(dir.path().join("images")).unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::create_dir_all(dir.path().join("archive/2023/q1")).unwrap();
+
+        dir
+    }
+
+    #[test]
+    fn test_generate_folder_tree_basic() {
+        let dir = create_folder_tree_test_dir();
+        let tree = generate_folder_tree(dir.path(), 10);
+
+        // Should contain visible directories
+        assert!(tree.contains("docs/"));
+        assert!(tree.contains("images/"));
+        assert!(tree.contains("archive/"));
+
+        // Should NOT contain hidden directories
+        assert!(!tree.contains(".git"));
+    }
+
+    #[test]
+    fn test_generate_folder_tree_hidden_filtering() {
+        let dir = TempDir::with_prefix("test_hidden_").unwrap();
+        fs::create_dir_all(dir.path().join("visible")).unwrap();
+        fs::create_dir_all(dir.path().join(".hidden")).unwrap();
+        fs::create_dir_all(dir.path().join(".config")).unwrap();
+        fs::create_dir_all(dir.path().join("another_visible")).unwrap();
+
+        let tree = generate_folder_tree(dir.path(), 10);
+
+        assert!(tree.contains("visible/"));
+        assert!(tree.contains("another_visible/"));
+        assert!(!tree.contains(".hidden"));
+        assert!(!tree.contains(".config"));
+    }
+
+    #[test]
+    fn test_generate_folder_tree_alphabetical_sorting() {
+        let dir = TempDir::with_prefix("test_sort_").unwrap();
+        // Create in non-alphabetical order
+        fs::create_dir_all(dir.path().join("zebra")).unwrap();
+        fs::create_dir_all(dir.path().join("apple")).unwrap();
+        fs::create_dir_all(dir.path().join("middle")).unwrap();
+
+        let tree = generate_folder_tree(dir.path(), 10);
+
+        // Find positions of each directory
+        let apple_pos = tree.find("apple/").unwrap();
+        let middle_pos = tree.find("middle/").unwrap();
+        let zebra_pos = tree.find("zebra/").unwrap();
+
+        // Verify alphabetical order
+        assert!(apple_pos < middle_pos);
+        assert!(middle_pos < zebra_pos);
+    }
+
+    #[test]
+    fn test_generate_folder_tree_depth_limiting() {
+        let dir = TempDir::with_prefix("test_depth_").unwrap();
+        fs::create_dir_all(dir.path().join("level1/level2/level3/level4")).unwrap();
+
+        // With depth 1, should only show level1
+        let tree_depth1 = generate_folder_tree(dir.path(), 1);
+        assert!(tree_depth1.contains("level1/"));
+        assert!(tree_depth1.contains("level2/"));
+        assert!(!tree_depth1.contains("level3/"));
+
+        // With depth 2, should show up to level3
+        let tree_depth2 = generate_folder_tree(dir.path(), 2);
+        assert!(tree_depth2.contains("level1/"));
+        assert!(tree_depth2.contains("level2/"));
+        assert!(tree_depth2.contains("level3/"));
+        assert!(!tree_depth2.contains("level4/"));
+
+        // With depth 0, should only show top-level directories
+        let tree_depth0 = generate_folder_tree(dir.path(), 0);
+        assert!(tree_depth0.contains("level1/"));
+        assert!(!tree_depth0.contains("level2/"));
+    }
+
+    #[test]
+    fn test_generate_folder_tree_empty_directory() {
+        let dir = TempDir::with_prefix("test_empty_").unwrap();
+        // Empty directory (no subdirectories)
+
+        let tree = generate_folder_tree(dir.path(), 10);
+
+        // Should return empty string for directory with no subdirs
+        assert!(tree.is_empty());
+    }
+
+    #[test]
+    fn test_generate_folder_tree_indentation() {
+        let dir = TempDir::with_prefix("test_indent_").unwrap();
+        fs::create_dir_all(dir.path().join("parent/child")).unwrap();
+
+        let tree = generate_folder_tree(dir.path(), 10);
+
+        // parent should have no indentation (depth 0)
+        assert!(tree.contains("parent/\n"));
+        // child should have 2 spaces indentation (depth 1)
+        assert!(tree.contains("  child/\n"));
+    }
+
+    #[test]
+    fn test_generate_folder_tree_nonexistent_directory() {
+        let nonexistent = PathBuf::from("/nonexistent/path/that/does/not/exist");
+        let tree = generate_folder_tree(&nonexistent, 10);
+
+        // Should return empty string for nonexistent directory
+        assert!(tree.is_empty());
     }
 }

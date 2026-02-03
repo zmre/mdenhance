@@ -18,7 +18,7 @@ mod suggestion_item;
 
 // Public API re-exports (some may not be used internally yet)
 #[allow(unused_imports)]
-pub use background_task::{BackgroundMessage, TaskState, TaskType};
+pub use background_task::{BackgroundMessage, MoveStep, TaskState, TaskType};
 #[allow(unused_imports)]
 pub use compute_device::{ComputeDevice, detect_compute_device};
 #[allow(unused_imports)]

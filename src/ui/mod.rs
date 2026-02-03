@@ -9,9 +9,12 @@
 mod custom_entry;
 mod editor;
 mod file_tree;
+mod folder_tree_panel;
 mod help;
 mod layout;
 mod model_selector;
+mod move_preview;
+mod path_editor;
 mod preview;
 mod status;
 mod suggestions;
@@ -21,6 +24,8 @@ pub use custom_entry::{CustomEntryState, CustomEntryTarget, render_custom_entry}
 pub use editor::{EditorState, render_inline_editor};
 pub use file_tree::FileTree;
 #[allow(unused_imports)]
+pub use folder_tree_panel::FolderTreePanel;
+#[allow(unused_imports)]
 pub use help::{HelpOverlay, KeyBinding, KeyCategory, render_help_overlay};
 #[allow(unused_imports)]
 pub use layout::{
@@ -29,6 +34,10 @@ pub use layout::{
 };
 #[allow(unused_imports)]
 pub use model_selector::{ModelSelectorState, render_model_selector};
+#[allow(unused_imports)]
+pub use move_preview::{MovePreviewState, render_move_preview};
+#[allow(unused_imports)]
+pub use path_editor::{PathEditor, PathEditorAction};
 #[allow(unused_imports)]
 pub use preview::{
     MarkdownStyler, PreviewRequest, PreviewState, render_frontmatter_preview, render_preview,
